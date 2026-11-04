@@ -1,0 +1,14 @@
+{
+  "id": "DWCCNC",
+  "name": "MillDeck",
+  "author": "Roman",
+  "version": "0.1.57-beta.1",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://github.com/snowtomcat/MillDeck",
+  "dwcVersion": "3.7.0",
+  "tags": [
+    "cnc",
+    "control",
+    "dashboard"
+  ]
+}

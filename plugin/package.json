@@ -1,0 +1,7 @@
+{
+  "name": "dwccnc-plugin-build",
+  "private": true,
+  "dependencies": {
+    "@duet3d/gcodeviewer": "3.7.0"
+  }
+}

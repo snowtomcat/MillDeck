@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 5,
+  "profileName": "Synthetic documentation example - review before hardware use",
+  "axes": {
+    "X": true,
+    "Y": true,
+    "Z": true,
+    "A": false
+  },
+  "actions": {
+    "probe.wireless": {
+      "enabled": false,
+      "mode": "macro",
+      "value": "",
+      "confirm": true,
+      "policy": {
+        "allowedStatuses": [],
+        "requiredHomedAxes": [
+          "Z"
+        ],
+        "requiresJob": false
+      }
+    }
+  },
+  "logging": {
+    "enabled": false,
+    "apiKey": ""
+  }
+}

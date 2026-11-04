@@ -1,0 +1,20 @@
+{
+  "name": "dwc-cnc-control",
+  "version": "0.1.57-beta.1",
+  "private": true,
+  "scripts": {
+    "setup:dwc": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup-dwc.ps1",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-plugin.ps1",
+    "sync:lab": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/sync-lab-plugin.ps1",
+    "lab": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/start-lab.ps1",
+    "analyze:machine": "node tools/analyze-machine-config.mjs",
+    "test:plugin": "node --test tools/test-plugin.mjs tools/test-viewer-parser.mjs",
+    "test:upstream-model": "node tools/check-upstream-model.mjs",
+    "test:pi-http": "node --test raspberry-pi-lab/server.test.mjs",
+    "test:pi-lab": "node --test raspberry-pi-lab/logStore.test.mjs",
+    "pi-lab": "node raspberry-pi-lab/server.mjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

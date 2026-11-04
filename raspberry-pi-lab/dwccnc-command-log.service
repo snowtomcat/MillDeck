@@ -1,0 +1,20 @@
+[Unit]
+Description=DWCCNC command log companion service
+After=network.target
+
+[Service]
+Type=simple
+User=dsf
+Group=dsf
+WorkingDirectory=/opt/dwccnc-lab/raspberry-pi-lab
+EnvironmentFile=/etc/dwccnc-command-log.env
+ExecStart=/usr/bin/node /opt/dwccnc-lab/raspberry-pi-lab/server.mjs
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dsf/sd/logs/dwccnc
+
+[Install]
+WantedBy=multi-user.target
