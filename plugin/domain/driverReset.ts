@@ -1,7 +1,13 @@
 import { globalValue } from './modelFeedback';
 import type { DriverEventMapping } from './driverEvents';
-export interface DriverResetBinding { axis: string; board: number; drivers: number[]; macro: string; enabled: boolean }
+export interface DriverResetBinding { axis: string; board: number; drivers: number[]; macro: string; enabled: boolean; feedback?: DriverEventMapping }
 export interface DriverResetSettings { enabled: boolean; axes: DriverResetBinding[] }
+export function resetFeedbackMapping(binding: DriverResetBinding, events: { enabled: boolean; axes: DriverEventMapping[] }, shared: boolean) {
+  if (events.enabled) return events.axes.find(mapping => mapping.axis === binding.axis);
+  if (!shared && !events.axes.length) return binding.feedback;
+  return undefined;
+}
+
 export function resetReadback(model: any, binding: DriverResetBinding, mapping: DriverEventMapping) {
   const statuses = binding.drivers.map(index => model?.boards?.[binding.board]?.drivers?.[index]?.status);
   const known = statuses.length > 0 && statuses.every(value => Number.isSafeInteger(value) && value >= 0);
@@ -21,6 +27,13 @@ export function assertResetSafeState(model: any) {
 export function assertResetAdmission(model: any, binding: DriverResetBinding, mapping: DriverEventMapping) {
   if (!binding.enabled || binding.axis !== mapping.axis) throw new Error('Reset requires an enabled matching axis');
   assertResetSafeState(model);
+  if (mapping === binding.feedback) {
+    const states = mapping.stateGlobals.map(name => globalValue(model, name));
+    const faults = mapping.faultGlobals.map(name => globalValue(model, name));
+    if (states.some(state => state !== 'OK' && state !== 'FAULT') || faults.some(fault => typeof fault !== 'boolean')) {
+      throw new Error('Independent reset requires known state and fault globals for every bound driver');
+    }
+  }
   const reading = resetReadback(model, binding, mapping);
   if (!reading.known || !reading.fault || reading.statuses.some(value => value !== 0 && value !== 512)) throw new Error('A mapped external-driver fault (512), with known status for every paired driver, is required');
   if (typeof globalValue(model, mapping.rehomeGlobal) !== 'boolean') throw new Error('Rehome global is unavailable');

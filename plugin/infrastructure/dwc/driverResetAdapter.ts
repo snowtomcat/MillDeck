@@ -1,12 +1,12 @@
 import { useMachineStore } from '@/stores/machine';
 import { normalizeProfile } from '../../domain/machineProfile';
 import { useCacheStore } from '@/stores/cache';
-import { assertResetAdmission, assertResetSafeState, assertResetOutcome, driverResetCode } from '../../domain/driverReset';
+import { assertResetAdmission, assertResetSafeState, assertResetOutcome, driverResetCode, resetFeedbackMapping } from '../../domain/driverReset';
 import { sendCncCode } from './commandAdapter';
 import { LAB_MODE, selectedScenario, labConnected } from '../../lab/labState';
 import { recordDiagnostic } from '../../composables/browserDiagnosticBuffer';
 import { resetInProgress } from '../../composables/recoveryActivity';
-import { effectiveDriverEvents } from '../../composables/useSharedDriverEvents';
+import { activeSharedDriverEvents, effectiveDriverEvents } from '../../composables/useSharedDriverEvents';
 export { resetInProgress };
 export async function freshResetModel(): Promise<any> {
   if (LAB_MODE) { if (!labConnected.value) throw new Error('Lab disconnected'); return selectedScenario.value.driverFaultFixture?.model ?? {}; }
@@ -27,15 +27,16 @@ export async function requestDriverReset(axis: string): Promise<string> {
   try {
     const profile = normalizeProfile(useCacheStore().plugins.DWCCNC?.machineProfile);
     profile.driverEvents = effectiveDriverEvents(profile.driverEvents);
-    const configuration = JSON.stringify([profile.driverReset, profile.driverEvents]);
+    const shared = Boolean(activeSharedDriverEvents());
+    const configuration = JSON.stringify([profile.driverReset, profile.driverEvents, !profile.driverEvents.enabled && shared]);
     const binding = profile.driverReset.axes.find(item => item.axis === axis);
-    const mapping = profile.driverEvents.axes.find(item => item.axis === axis);
-    if (!profile.driverReset.enabled || !profile.driverEvents.enabled || !binding || !mapping) throw new Error('Reviewed reset binding and driver event mapping required');
+    const mapping = binding && resetFeedbackMapping(binding, profile.driverEvents, shared);
+    if (!profile.driverReset.enabled || !binding || !mapping) throw new Error('Reviewed reset binding and driver event mapping required');
     const before = await freshResetModel();
     assertResetAdmission(before, binding, mapping);
     const current = normalizeProfile(useCacheStore().plugins.DWCCNC?.machineProfile);
     current.driverEvents = effectiveDriverEvents(current.driverEvents);
-    if (configuration !== JSON.stringify([current.driverReset, current.driverEvents])) throw new Error('Reset configuration changed; confirm again');
+    if (configuration !== JSON.stringify([current.driverReset, current.driverEvents, !current.driverEvents.enabled && Boolean(activeSharedDriverEvents())])) throw new Error('Reset configuration changed; confirm again');
     if (!LAB_MODE && (machine.connector !== connector || !machine.isConnected || machine.isReconnecting)) throw new Error('Connection changed before reset');
     const operation = (crypto.getRandomValues(new Uint32Array(1))[0] % 2147483647) + 1;
     await sendCncCode(driverResetCode(binding, operation), `Reset ${axis === 'Y' ? 'Y drivers' : axis + ' driver'}`, { allowedStatuses: ['idle'], requiredHomedAxes: [], requiresJob: false, recoveryMode: 'stop' });

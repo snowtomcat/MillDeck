@@ -1,4 +1,13 @@
 import { ref } from "vue";
+const driverMonitoringKey = "dwccnc.builtInDriverMonitoring.v1";
+export const builtInDriverMonitoring = ref(false);
+try { builtInDriverMonitoring.value = localStorage.getItem(driverMonitoringKey) === "true"; } catch { /* Browser storage unavailable. */ }
+
+export function setBuiltInDriverMonitoring(enabled: boolean) {
+  builtInDriverMonitoring.value = enabled;
+  try { localStorage.setItem(driverMonitoringKey, String(enabled)); } catch { /* Keep session preference. */ }
+}
+
 export const statusDisplayUnits = ref<"mm" | "in">("mm");
 try { if (localStorage.getItem("dwccnc.statusUnits.v1") === "in") statusDisplayUnits.value = "in"; } catch { /* Browser storage unavailable. */ }
 export function setStatusDisplayUnits(value: unknown) {

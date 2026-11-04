@@ -33,19 +33,21 @@ const overrides = new Map([
 ]);
 const modules = new Map();
 const dataUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-function loadUrl(path) {
-  if (modules.has(path)) return modules.get(path);
-  const source = overrides.get(path) ?? readFileSync(path, 'utf8');
+function loadUrl(path, scope = '') {
+  const key = scope ? scope + ':' + path : path;
+  if (modules.has(key)) return modules.get(key);
+  const useRealSettings = scope && path === resolve(root, 'plugin/composables/useCncSettings.ts');
+  const source = (useRealSettings ? undefined : overrides.get(path)) ?? readFileSync(path, 'utf8');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const output = js.replace(/from\s+["']([^"']+)["']/g, (match, specifier) => {
     const dependency = specifier.startsWith('.') ? resolve(dirname(path), specifier + '.ts') : specifier;
-    return 'from ' + JSON.stringify(loadUrl(dependency));
+    return 'from ' + JSON.stringify(loadUrl(dependency, scope));
   });
-  const url = dataUrl(output);
-  modules.set(path, url);
+  const url = dataUrl(output) + (scope ? '#' + scope : '');
+  modules.set(key, url);
   return url;
 }
-const load = relative => import(loadUrl(resolve(root, relative)));
+const load = (relative, scope) => import(loadUrl(resolve(root, relative), scope));
 const policy = await load('plugin/domain/actionPolicy.ts');
 const feedback = await load('plugin/domain/modelFeedback.ts');
 const faults = await load('plugin/domain/driverFault.ts');
@@ -727,6 +729,33 @@ test('reviewed control patches change only the staged controls and preserve othe
 const {createWorkZeroMarkers,zeroActionForWorkplace}=await load('plugin/domain/workZero.ts');
 const {lightOutputState}=await load('plugin/domain/lighting.ts');
 const {readDriverEvents}=await load('plugin/domain/driverEvents.ts');
+test('built-in driver display converges from independent snapshots without replaying transitions', async () => {
+ const {readBuiltInDriverEvents} = await load('plugin/domain/driverEvents.ts');
+ const healthy = {};
+ for (const driver of ['X', 'Y1', 'Y2', 'Z']) {
+  healthy[`driver${driver}State`] = 'OK';
+  healthy[`driver${driver}Fault`] = false;
+ }
+ for (const axis of ['X', 'Y', 'Z']) healthy[`rehome${axis}Required`] = false;
+ const read = (values, connected = true) => readBuiltInDriverEvents({global: new Map(Object.entries(values))}, connected).map(event => event.state);
+ const ok = ['REPORTED_OK', 'REPORTED_OK', 'REPORTED_OK'];
+ assert.deepEqual(read(healthy), ok);
+ for (const [driver, index] of [['X', 0], ['Y1', 1], ['Y2', 1], ['Z', 2]]) {
+  const snapshot = {...healthy, [`driver${driver}Fault`]: true};
+  const expected = [...ok];
+  expected[index] = 'FAULT';
+  assert.deepEqual(read(snapshot), expected);
+  assert.deepEqual(readBuiltInDriverEvents({global: {...snapshot}}, true).map(event => event.state), expected);
+ }
+ const both = {...healthy, driverY1State: 'FAULT', driverY2Fault: 1, rehomeYRequired: true, driverZFault: true};
+ assert.deepEqual(read(both), ['REPORTED_OK', 'FAULT', 'FAULT']);
+ assert.deepEqual(read(both, false), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+ assert.deepEqual(read({...both}), read(both));
+ assert.deepEqual(read(healthy), ok);
+ assert.deepEqual(read({...healthy, rehomeXRequired: true, rehomeYRequired: 1, rehomeZRequired: true}), ['REHOME', 'REHOME', 'REHOME']);
+ assert.deepEqual(read({...healthy, driverXState: 'ok', driverY2Fault: 'false', rehomeZRequired: undefined}), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+ assert.deepEqual(read({}), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+});
 const {eventCategory,normalizeEventFilter,EVENT_CATEGORIES}=await load('plugin/domain/eventFilter.ts');
 test('work-zero markers require accepted command and matching readback; jogging retains the setup marker',()=>{
   const tracker=createWorkZeroMarkers();
@@ -846,6 +875,141 @@ test('reset transport sends exactly one guarded macro, independently verifies ma
     assert.match(await resetAdapter.requestDriverReset('Y'),/Home \/ square Y/);assert.equal(reads,2);assert.equal(machine.calls.length,1);assert.match(machine.calls[0][0],/^M98 .* R\d+$/);
   });
 });
+test('independent Display Only reset sends one verified paired reset and does not activate motion interlocks', async () => {
+  await withResetTransport(async profile => {
+    profile.driverEvents = { enabled: false, axes: [] };
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /binding and driver event mapping/);
+    assert.equal(machine.calls.length, 0);
+    profile.driverReset.axes = [{ ...resetBinding, feedback: resetMapping }];
+    const normal = { allowedStatuses: ['idle'], requiredHomedAxes: [], requiresJob: false };
+    assert.equal(policy.evaluateActionAvailability(true, normal, {
+      connected: true, status: 'idle', homedAxes: [], jobLoaded: true,
+      driverEvents: readDriverEvents(profile.driverEvents, resetModel(), true),
+    }).available, true);
+    let reads = 0;
+    globalThis.fetch = async () => ({ ok: true, json: async () => {
+      const model = resetModel();
+      Object.assign(model.global, { ys1: 'FAULT', ys2: 'OK' });
+      if (reads++ > 0) {
+        const token = Number(machine.calls.at(-1)[0].match(/ R(\d+)$/)[1]);
+        model.boards[0].drivers[1].status = 0;
+        Object.assign(model.global, { yf1: false, yh: true, cncResetOperation: token, cncResetAxis: 'Y', cncResetOutcome: 'success' });
+        model.state.upTime = 101;
+      }
+      return model;
+    } });
+    assert.match(await resetAdapter.requestDriverReset('Y'), /Home \/ square Y/);
+    assert.equal(machine.calls.length, 1);
+    assert.equal(reads, 2);
+  });
+});
+
+test('independent reset denies incomplete mapping, unknown feedback and an explicitly disabled event map', async () => {
+  await withResetTransport(async profile => {
+    profile.driverEvents = { enabled: false, axes: [] };
+    for (const [feedback, reason] of [
+      [null, /driverReset.feedback/],
+      [{ ...resetMapping, axis: 'X' }, /must match the reset axis/],
+      [{ ...resetMapping, stateGlobals: ['ys1', 'ys1'] }, /distinct global identifiers/],
+    ]) {
+      profile.driverReset.axes = [{ ...resetBinding, feedback }];
+      await assert.rejects(resetAdapter.requestDriverReset('Y'), reason);
+      assert.equal(machine.calls.length, 0);
+    }
+    profile.driverReset.axes = [{ ...resetBinding, feedback: { ...resetMapping, faultGlobals: ['yf1'] } }];
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /one global per bound driver/);
+    profile.driverReset.axes = [{ ...resetBinding, feedback: resetMapping }];
+    globalThis.fetch = async () => ({ ok: true, json: async () => resetModel() });
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /known state and fault globals/);
+    profile.driverEvents = { enabled: false, axes: [resetMapping] };
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /binding and driver event mapping/);
+    assert.equal(machine.calls.length, 0);
+  });
+});
+
+test('independent clients keep legacy fault, admission and reset decisions across display changes and reload', async () => {
+  const original = { test: globalThis.__dwccncTest, storage: globalThis.localStorage, fetch: globalThis.fetch, location: globalThis.location };
+  const preferenceKey = 'dwccnc.builtInDriverMonitoring.v1';
+  const normal = { allowedStatuses: ['idle'], requiredHomedAxes: [], requiresJob: false };
+  const currentEvents = { enabled: true, axes: [resetMapping] };
+  const profile = profiles.cloneProfile(profiles.DEFAULT_CNC_PROFILE);
+  profile.driverReset = { enabled: true, axes: [resetBinding] }; // beta57 shape
+  const clients = [new Map(), new Map([[preferenceKey, 'true']])];
+  async function exercise(scope, storage, expectedDisplay) {
+    const snapshot = resetModel();
+    Object.assign(snapshot.global, { ys1: 'FAULT', ys2: 'OK', driverY1State: 'FAULT' });
+    const calls = [];
+    const client = vue.reactive({
+      ...machine, connector: { hostname: 'fixture.test' }, isSbcMode: true,
+      model: { ...machine.model, ...snapshot },
+      download: async () => JSON.stringify({ kind: 'dwccnc-driver-events', schemaVersion: 1, driverEvents: currentEvents }),
+      sendCode: async code => { calls.push(code); return ''; },
+    });
+    const configured = vue.reactive(structuredClone(profile));
+    globalThis.__dwccncTest = { vue, machine: client, cache: {
+      plugins: { DWCCNC: { machineProfile: configured } }, registerPluginData() {},
+    } };
+    globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+    globalThis.location = { host: 'fixture.test', protocol: 'http:' };
+    const display = await load('plugin/composables/useStatusDisplay.ts', scope);
+    const shared = await load('plugin/composables/useSharedDriverEvents.ts', scope);
+    const adapter = await load('plugin/infrastructure/dwc/driverResetAdapter.ts', scope);
+    const { useCncMachineState } = await load('plugin/composables/useCncMachineState.ts', scope);
+    await shared.refreshSharedDriverEvents();
+    const state = useCncMachineState();
+    assert.equal(display.builtInDriverMonitoring.value, expectedDisplay);
+    assert.deepEqual(state.driverEvents.value, [{ axis: 'Y', state: 'FAULT' }]);
+    assert.deepEqual(state.advisoryDriverEvents.value, []);
+    assert.equal(policy.evaluateActionAvailability(true, normal, state.availabilitySnapshot.value).available, false);
+    client.isReconnecting = true;
+    await shared.refreshSharedDriverEvents();
+    assert.equal(state.connected.value, false);
+    client.isReconnecting = false;
+    await shared.refreshSharedDriverEvents();
+    assert.deepEqual(state.driverEvents.value, [{ axis: 'Y', state: 'FAULT' }]);
+    let reads = 0;
+    globalThis.fetch = async () => ({ ok: true, json: async () => {
+      const model = structuredClone(snapshot);
+      if (reads++ > 0) {
+        model.boards[0].drivers[1].status = 0;
+        model.state.upTime++;
+        Object.assign(model.global, { yf1: false, yh: true, cncResetAxis: 'Y',
+          cncResetOperation: Number(calls.at(-1).match(/ R(\d+)$/)[1]), cncResetOutcome: 'success' });
+      }
+      return model;
+    } });
+    assert.match(await adapter.requestDriverReset('Y'), /Home \/ square Y/);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^M98 .* R\d+$/);
+
+    client.isReconnecting = true;
+    await shared.refreshSharedDriverEvents();
+    client.isReconnecting = false;
+    client.download = async () => { throw new Error('No legacy file'); };
+    await shared.refreshSharedDriverEvents();
+    assert.deepEqual(state.driverEvents.value, []);
+    assert.equal(state.advisoryDriverEvents.value.find(event => event.axis === 'Y')?.state, expectedDisplay ? 'FAULT' : undefined);
+    assert.equal(policy.evaluateActionAvailability(true, normal, state.availabilitySnapshot.value).available, true);
+    display.setBuiltInDriverMonitoring(!expectedDisplay);
+    assert.equal(policy.evaluateActionAvailability(true, normal, state.availabilitySnapshot.value).available, true);
+    await assert.rejects(adapter.requestDriverReset('Y'), /binding and driver event mapping/);
+    assert.equal(calls.length, 1);
+    configured.driverReset.axes[0].feedback = structuredClone(resetMapping);
+    reads = 0;
+    assert.match(await adapter.requestDriverReset('Y'), /Home \/ square Y/);
+    assert.equal(calls.length, 2);
+    assert.equal(policy.evaluateActionAvailability(true, normal, state.availabilitySnapshot.value).available, true);
+  }
+  try {
+    await exercise('driver-client-a', clients[0], false);
+    await exercise('driver-client-b', clients[1], true);
+    await exercise('driver-client-a-reloaded', clients[0], true);
+    await exercise('driver-client-b-reloaded', clients[1], false);
+  } finally {
+    Object.assign(globalThis, { __dwccncTest: original.test, localStorage: original.storage, fetch: original.fetch, location: original.location });
+  }
+});
+
 test('failed reset admission, disabled config and transport failure send no command',async()=>{
   await withResetTransport(async profile=>{
     globalThis.fetch=async()=>{throw new Error('snapshot unavailable');};await assert.rejects(resetAdapter.requestDriverReset('Y'),/snapshot unavailable/);assert.equal(machine.calls.length,0);

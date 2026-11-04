@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useCncSettings } from '../composables/useCncSettings';
 import { useCncMachineState } from '../composables/useCncMachineState';
 import { freshResetModel, requestDriverReset, resetInProgress } from '../infrastructure/dwc/driverResetAdapter';
-import { resetReadback } from '../domain/driverReset';
+import { assertResetAdmission, resetFeedbackMapping, resetReadback } from '../domain/driverReset';
+import { activeSharedDriverEvents } from '../composables/useSharedDriverEvents';
 const emit = defineEmits<{ close: [] }>();
 const { profile } = useCncSettings(), state = useCncMachineState();
 const dialog = ref<HTMLDialogElement | null>(null), closeButton = ref<HTMLButtonElement | null>(null);
@@ -11,12 +12,18 @@ const snapshot = ref<any>(null), loading = ref(false), message = ref(''), select
 let expires = 0;
 const rows = computed(() => ['X', 'Y', 'Z', 'A'].map(axis => {
   const binding = profile.value.driverReset.axes.find(item => item.axis === axis);
-  const mapping = profile.value.driverEvents.axes.find(item => item.axis === axis);
+  const mapping = binding && resetFeedbackMapping(binding, profile.value.driverEvents, Boolean(activeSharedDriverEvents()));
+  const configured = profile.value.driverReset.enabled && binding?.enabled && mapping;
+  let denial = 'Read fresh controller feedback before resetting.';
+  if (configured && snapshot.value) {
+    try { assertResetAdmission(snapshot.value, binding, mapping); denial = ''; }
+    catch (error) { denial = error instanceof Error ? error.message : String(error); }
+  }
   const reading = binding && mapping && snapshot.value ? resetReadback(snapshot.value, binding, mapping) : null;
-  return { axis, binding, reading, label: reading?.known ? reading.clear ? reading.rehome ? 'HOME REQUIRED' : 'Physical status clear' : `Driver status: ${reading.statuses.join(' / ')}` : state.driverEvents.value.find(item => item.axis === axis)?.state ?? 'NOT MAPPED' };
+  return { axis, configured, denial, label: reading?.known ? reading.clear ? reading.rehome ? 'HOME REQUIRED' : 'Physical status clear' : `Driver status: ${reading.statuses.join(' / ')}` : state.driverEvents.value.find(item => item.axis === axis)?.state ?? 'NOT MAPPED' };
 }));
-const canConfirm = computed(() => !!selected.value && verified.value && state.connected.value && state.machineStatus.value === 'IDLE' && !resetInProgress.value);
-watch(() => JSON.stringify([state.connected.value, state.machineStatus.value, profile.value.driverReset, profile.value.driverEvents]), () => { selected.value = ''; verified.value = false; snapshot.value = null; });
+const canConfirm = computed(() => !!selected.value && verified.value && state.connected.value && state.machineStatus.value === 'IDLE' && rows.value.some(row => row.axis === selected.value && row.configured && !row.denial) && !resetInProgress.value);
+watch(() => JSON.stringify([state.connected.value, state.machineStatus.value, profile.value.driverReset, profile.value.driverEvents, !profile.value.driverEvents.enabled && Boolean(activeSharedDriverEvents())]), () => { selected.value = ''; verified.value = false; snapshot.value = null; });
 async function refresh() {
   loading.value = true; selected.value = ''; verified.value = false;
   try { snapshot.value = await freshResetModel(); message.value = 'Snapshot read. Reset checks a new snapshot again before execution.'; }
@@ -38,8 +45,8 @@ onMounted(() => { dialog.value?.showModal(); closeButton.value?.focus(); void re
   <Teleport to="body"><dialog ref="dialog" class="driver-recovery" aria-labelledby="driver-recovery-title" @cancel.prevent="!resetInProgress && emit('close')">
     <h2 id="driver-recovery-title">DRIVER RECOVERY</h2>
     <p>Reset briefly disables motor holding torque. Support the axis, especially Z. Homing is a separate action.</p>
-    <div v-for="row in rows" :key="row.axis" class="driver-row"><strong>{{ row.axis === 'Y' ? 'Y1 + Y2' : row.axis }}</strong><span>{{ row.label }}</span><button type="button" :disabled="loading || resetInProgress || !state.connected.value || !profile.driverReset.enabled || !row.binding?.enabled || !row.reading?.fault" @click="choose(row.axis)">RESET {{ row.axis === 'Y' ? 'Y DRIVERS' : row.axis }}</button></div>
-    <p v-if="!profile.driverReset.enabled">Reset bindings are disabled. Import reviewed controls in CNC Settings.</p>
+    <div v-for="row in rows" :key="row.axis" class="driver-row"><strong>{{ row.axis === 'Y' ? 'Y1 + Y2' : row.axis }}</strong><span>{{ row.label }}</span><button v-if="row.configured" type="button" :disabled="loading || resetInProgress || !state.connected.value || !!row.denial" :title="row.denial" @click="choose(row.axis)">RESET {{ row.axis === 'Y' ? 'Y DRIVERS' : row.axis }}</button><span v-if="row.configured && row.denial">{{ row.denial }}</span></div>
+    <p v-if="!rows.some(row => row.configured)">Manual reset unavailable. Enable an axis with a reviewed reset binding and feedback mapping in CNC Settings.</p>
     <section v-if="selected" class="reset-confirm"><h3>RESET {{ selected === 'Y' ? 'BOTH Y DRIVERS' : selected }}?</h3><label><input v-model="verified" type="checkbox">I inspected the fault and supported the axis.</label><button type="button" :disabled="!canConfirm" @click="confirm">CONFIRM RESET</button></section>
     <p role="status" class="reset-result">{{ resetInProgress ? 'Reset pending — do not issue other commands.' : message }}</p>
     <p>After reset: HOME / SQUARE REQUIRED. No automatic homing or job resume.</p>

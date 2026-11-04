@@ -1,6 +1,19 @@
 import { boolean, globalValue } from "./modelFeedback";
 export interface DriverEventMapping { axis: string; stateGlobals: string[]; faultGlobals: string[]; rehomeGlobal: string }
 export interface DriverEventSettings { enabled: boolean; axes: DriverEventMapping[] }
+const builtInDriverEvents: DriverEventSettings = {
+  enabled: true,
+  axes: [
+    { axis: "X", stateGlobals: ["driverXState"], faultGlobals: ["driverXFault"], rehomeGlobal: "rehomeXRequired" },
+    { axis: "Y", stateGlobals: ["driverY1State", "driverY2State"], faultGlobals: ["driverY1Fault", "driverY2Fault"], rehomeGlobal: "rehomeYRequired" },
+    { axis: "Z", stateGlobals: ["driverZState"], faultGlobals: ["driverZFault"], rehomeGlobal: "rehomeZRequired" },
+  ],
+};
+
+export function readBuiltInDriverEvents(model: unknown, connected: boolean) {
+  return readDriverEvents(builtInDriverEvents, model, connected);
+}
+
 export function readDriverEvents(settings: DriverEventSettings, model: unknown, connected: boolean) {
   if (!settings.enabled) return [];
   return settings.axes.map(mapping => {

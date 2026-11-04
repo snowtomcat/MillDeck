@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { resetFeedbackMapping } from '../domain/driverReset';
+import { activeSharedDriverEvents } from '../composables/useSharedDriverEvents';
 import DriverRecovery from './DriverRecovery.vue';
 import { formatNumeric } from '../domain/numericDisplay';
 import { positionSummary } from "../domain/positionTrust";
 import { useCncMachineState } from "../composables/useCncMachineState";
 import { useCncSettings } from "../composables/useCncSettings";
 import { statusDisplayUnits } from "../composables/useStatusDisplay";
-const { profileError } = useCncSettings();
+const { profile, profileError } = useCncSettings();
 const state = useCncMachineState();
+const hasManualReset = computed(() => !profileError.value && profile.value.driverReset.enabled &&
+  profile.value.driverReset.axes.some(binding => binding.enabled && resetFeedbackMapping(binding, profile.value.driverEvents, Boolean(activeSharedDriverEvents()))));
+const displayedDriverEvents = computed(() => state.advisoryDriverEvents.value.length ? state.advisoryDriverEvents.value : state.driverEvents.value);
 const driverIndicators = computed(() => ["X", "Y", "Z", "A"].map(axis => {
   const feedback = state.driverFaults.value;
   const item = feedback.axes.find(value => value.axis === axis);
-  if (!feedback.enabled && state.driverEvents.value.length) {
-    const event = state.driverEvents.value.find(value => value.axis === axis);
+  if (!feedback.enabled && displayedDriverEvents.value.length) {
+    const event = displayedDriverEvents.value.find(value => value.axis === axis);
     const status = event?.state === "FAULT" ? "ALARM" : event?.state ?? "UNMAPPED";
     return { axis, status, symbol: status === "ALARM" ? "!" : status === "REPORTED_OK" ? "·OK" : status === "REHOME" ? "△" : status === "UNMAPPED" ? "—" : "?",
       detail: `${axis}: ${status} — reported event globals only; physical driver health/freshness not verified` };
@@ -90,7 +95,7 @@ const help = computed(() => ({
   actual: ["Spindle feedback", "S ACT is RPM reported by the configured VFD. A dash means feedback is unavailable; this is not an independent cutter speed measurement."],
   probe: ["Probe input", "RAW is the selected probe input reading. Test the correct input on contact before probing; this display does not validate plate thickness or wiring."],
   coolant: ["Cooling output", "Shows configured cooling feedback when available. Output state does not prove water flow."],
-  drivers: ["Driver monitoring", `${state.driverFaults.value.enabled ? (state.driverFaults.value.reason ?? "Configured monitoring active.") : state.driverEvents.value.length ? "Event globals are monitored. Reported OK is not live physical-health or heartbeat proof; this mode does not enable the strict motion interlock." : "Monitoring is disabled. No driver health conclusion is available."} ${driverIndicators.value.map(item => item.detail).join(". ")}`],
+  drivers: ["Driver monitoring", `${state.driverFaults.value.enabled ? (state.driverFaults.value.reason ?? "Configured monitoring active.") : state.advisoryDriverEvents.value.length ? "Driver feedback is informational only and does not interlock motion. Manual reset requires a validated recovery configuration." : state.driverEvents.value.length ? "Event globals are monitored. Reported OK is not live physical-health or heartbeat proof; this mode does not enable the strict motion interlock." : "Monitoring is disabled. No driver health conclusion is available."} ${driverIndicators.value.map(item => item.detail).join(". ")}`],
 } as Record<string, string[]>)[details.value ?? "state"]);
 const positionState = computed(() => positionSummary(state.connected.value, state.visibleAxes.value, state.driverFaults.value, state.driverEvents.value));
 const alarmReasons = computed(() => {
@@ -129,7 +134,7 @@ const toolLabel = computed(() => state.statusContext.value.tool === null ? "UNKN
       <button type="button" class="cell-rpm" @click="showHelp('actual', $event)">S ACT <b>{{ state.statusContext.value.spindleActual === null ? '—' : formatNumeric(state.statusContext.value.spindleActual) }}</b></button>
       <button type="button" class="cell-probe" @click="showHelp('probe', $event)">PROBE <b>{{ state.probe.value }}</b></button>
       <button type="button" class="cell-coolant" @click="showHelp('coolant', $event)">COOLANT <b>{{ state.coolant.value }}</b></button>
-      <button type="button" class="driver-status" aria-label="Driver feedback details" @click="openRecovery"><small>{{ state.driverFaults.value.enabled ? 'DRIVERS' : state.driverEvents.value.length ? 'DRIVER EVENTS' : 'DRIVERS OFF' }}</small><div class="driver-axes"><span v-for="item in driverIndicators" :key="item.axis" :class="item.status.toLowerCase()" :title="item.detail" :aria-label="item.detail">{{ item.axis }}{{ item.symbol }}</span></div></button>
+      <button type="button" class="driver-status" aria-label="Driver feedback details" @click="state.advisoryDriverEvents.value.length && !state.driverFaults.value.enabled && !hasManualReset ? showHelp('drivers', $event) : openRecovery()"><small>{{ state.driverFaults.value.enabled ? 'DRIVERS' : state.advisoryDriverEvents.value.length ? 'DRIVER MONITOR' : state.driverEvents.value.length ? 'DRIVER EVENTS' : 'DRIVERS OFF' }}</small><div class="driver-axes"><span v-for="item in driverIndicators" :key="item.axis" :class="item.status.toLowerCase()" :title="item.detail" :aria-label="item.detail">{{ item.axis }}{{ item.symbol }}</span></div></button>
     </div>
     <div v-if="details" ref="helpPanel" class="touch-help" role="dialog" tabindex="-1" aria-labelledby="status-help-title" :style="{ top: `${helpPosition.top}px`, left: `${helpPosition.left}px` }">
       <span class="help-arrow" aria-hidden="true" :style="{ left: `${helpPosition.arrow}px` }" />

@@ -107,6 +107,17 @@ function validateProfileFields(value: Record<string, unknown>) {
       axes.add(binding.axis); bools(binding, ['enabled'], 'driverReset.binding');
       if (!Number.isSafeInteger(binding.board) || Number(binding.board) < 0 || Number(binding.board) > 255) fail('driverReset.board', 'invalid board');
       if (!Array.isArray(binding.drivers) || binding.drivers.length !== (binding.axis === 'Y' ? 2 : 1)) fail('driverReset.drivers', 'Y requires both gantry drivers; X/Z require one');
+      if (binding.feedback !== undefined) {
+        const feedback = object(binding.feedback, 'driverReset.feedback');
+        if (feedback.axis !== binding.axis) fail('driverReset.feedback.axis', 'must match the reset axis');
+        const names = [feedback.rehomeGlobal];
+        for (const key of ['stateGlobals', 'faultGlobals']) {
+          const globals = feedback[key];
+          if (!Array.isArray(globals) || globals.length !== (binding.drivers as unknown[]).length) fail(`driverReset.feedback.${key}`, 'requires one global per bound driver');
+          names.push(...globals as unknown[]);
+        }
+        if (!names.every(globalName) || new Set(names).size !== names.length) fail('driverReset.feedback', 'requires distinct global identifiers');
+      }
       for (const driver of binding.drivers as unknown[]) {
         const key = `${binding.board}:${driver}`;
         if (!Number.isSafeInteger(driver) || Number(driver) < 0 || Number(driver) > 255 || drivers.has(key)) fail('driverReset.drivers', 'requires distinct physical driver indexes');

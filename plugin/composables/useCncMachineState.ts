@@ -15,11 +15,13 @@ import { useUiStore } from "@/stores/ui";
 import { readDriverFaults } from "../domain/driverFault";
 import { hasRunnableJob } from "../domain/jobPreparation";
 import { preparedJobReady } from "../infrastructure/dwc/jobAdapter";
-import { readDriverEvents } from "../domain/driverEvents";
+import { activeSharedDriverEvents } from "./useSharedDriverEvents";
+import { builtInDriverMonitoring } from "./useStatusDisplay";
+import { readBuiltInDriverEvents, readDriverEvents } from "../domain/driverEvents";
 
 export function useCncMachineState() {
   const machine = useMachineStore();
-  const { profile } = useCncSettings();
+  const { profile, profileError } = useCncSettings();
   const ui = useUiStore();
   const feedbackClock = ref(performance.now());
   let freshnessTimer: ReturnType<typeof setInterval> | undefined;
@@ -100,7 +102,12 @@ export function useCncMachineState() {
   });
 
   const coolant = computed(() => LAB_MODE ? selectedScenario.value.coolant : "UNKNOWN");
-  const driverEvents = computed(() => readDriverEvents(profile.value.driverEvents, LAB_MODE ? selectedScenario.value.driverFaultFixture?.model ?? {} : machine.model, connected.value));
+  const driverEventModel = computed(() => LAB_MODE ? selectedScenario.value.driverFaultFixture?.model ?? {} : machine.model);
+  const driverEvents = computed(() => readDriverEvents(profile.value.driverEvents, driverEventModel.value, connected.value));
+  const advisoryDriverEvents = computed(() => {
+    if (!builtInDriverMonitoring.value || profileError.value || activeSharedDriverEvents() || profile.value.driverEvents.axes.length) return [];
+    return readBuiltInDriverEvents(driverEventModel.value, connected.value);
+  });
   const feed = computed(() => {
     if (LAB_MODE) return selectedScenario.value.feed;
     const speed = connected.value ? numeric(machine.model.move.motionSystems[machine.selectedMotionSystem]?.currentMove.requestedSpeed ?? machine.model.move.currentMove.requestedSpeed) : null;
@@ -140,6 +147,7 @@ export function useCncMachineState() {
     coolant,
     driverFaults,
     driverEvents,
+    advisoryDriverEvents,
     feed,
     homing,
     job,

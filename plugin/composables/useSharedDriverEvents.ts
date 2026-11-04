@@ -10,8 +10,11 @@ function connected() {
   const machine = useMachineStore();
   return machine.isConnected && !machine.isConnecting && !machine.isReconnecting && !machine.isDisconnecting;
 }
+export function activeSharedDriverEvents() {
+  return !LAB_MODE && connected() && owner === useMachineStore().connector ? shared.value : null;
+}
 export function effectiveDriverEvents(local: DriverEventSettings): DriverEventSettings {
-  return !LAB_MODE && connected() && owner === useMachineStore().connector && shared.value ? shared.value : local;
+  return activeSharedDriverEvents() ?? local;
 }
 export async function refreshSharedDriverEvents() {
     const machine = useMachineStore();

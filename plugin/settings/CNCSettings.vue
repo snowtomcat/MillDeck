@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
-import { statusDisplayUnits, setStatusDisplayUnits } from '../composables/useStatusDisplay';
+import { builtInDriverMonitoring, setBuiltInDriverMonitoring, statusDisplayUnits, setStatusDisplayUnits } from '../composables/useStatusDisplay';
 import { viewerTable, saveViewerTable } from '../composables/useViewerTable';
 import { eventCategories, setEventFilter } from '../composables/useEventFilter';
 import { EVENT_CATEGORIES } from '../domain/eventFilter';
 import { pluginVersion, dwcVersion } from '../domain/buildInfo';
 import { useCncSettings } from '../composables/useCncSettings';
 import { cloneProfile, normalizeProfile, DEFAULT_CNC_PROFILE, type CncActionId } from '../domain/machineProfile';
-import { sharedEventsSource } from '../composables/useSharedDriverEvents';
+import { activeSharedDriverEvents, sharedEventsSource } from '../composables/useSharedDriverEvents';
+import { resetFeedbackMapping } from '../domain/driverReset';
 import { applyControlsPatch } from '../domain/controlsPatch';
 import { LAB_MODE } from '../lab/labState';
 import MachineUtilitiesSettings from './MachineUtilitiesSettings.vue';
@@ -18,6 +19,11 @@ import SettingsPolicy from './SettingsPolicy.vue';
 const { profile, profileError, saveProfile } = useCncSettings();
 const draft = ref(cloneProfile(profile.value));
 const baseline = ref(JSON.stringify(draft.value));
+const resetConfigurationMissing = computed(() => {
+ const shared = activeSharedDriverEvents();
+ const events = shared ?? draft.value.driverEvents;
+ return !draft.value.driverReset.axes.some(binding => binding.enabled && resetFeedbackMapping(binding, events, Boolean(shared)));
+});
 const dirty = computed(() => JSON.stringify(draft.value) !== baseline.value);
 const changeCount = computed(() => countChanges(JSON.parse(baseline.value), draft.value));
 function countChanges(a: any, b: any): number {
@@ -129,9 +135,9 @@ function filterEvents(event: Event) { const el=event.target as HTMLInputElement;
     <section v-if="section==='probing'" class="settings-block"><h3>Inputs & selection</h3><p>Before probing, verify contact detection, bounded Z travel and plate thickness in the actual macro. Confirmation cannot verify physical setup.</p><div class="form-grid three"><label>Primary probe<select v-model="draft.probes.primary"><option value="wired">Wired</option><option value="wireless">Wireless</option></select></label><label>Wired input index<input v-model.number="draft.probes.wiredIndex" type="number" min="0" step="1"></label><label>Wireless input index<input v-model.number="draft.probes.wirelessIndex" type="number" min="0" step="1"></label></div></section>
 
     <template v-if="section==='drivers'">
-     <section class="settings-block"><h3>Reported driver events</h3><p class="source">Source: {{ sharedEventsSource }}</p><label class="switch-label" v-if="sharedEventsSource.startsWith('Machine file:')"><input type="checkbox" :checked="profile.driverEvents.enabled" disabled role="switch">Driver events · machine file (read only)</label><label v-else class="switch-label"><input v-model="draft.driverEvents.enabled" type="checkbox" :disabled="!draft.driverEvents.axes.length" role="switch">Show driver event globals</label><p>Reported OK is advisory. It does not confirm physical health, fresh feedback or position.</p><p v-if="!draft.driverEvents.axes.length">No local mapping. Import a reviewed profile or controls patch.</p><div class="mapping" v-for="mapping in (sharedEventsSource.startsWith('Machine file:') ? profile.driverEvents.axes : draft.driverEvents.axes)" :key="mapping.axis"><strong>{{ mapping.axis }}</strong><span>{{ mapping.stateGlobals.join(', ') }}</span></div></section>
+     <section class="settings-block"><h3>Reported driver events</h3><p class="source">Source: {{ sharedEventsSource }}</p><label class="switch-label" v-if="sharedEventsSource.startsWith('Machine file:')"><input type="checkbox" :checked="profile.driverEvents.enabled" disabled role="switch">Driver events · machine file (read only)</label><label v-else class="switch-label"><input v-model="draft.driverEvents.enabled" type="checkbox" :disabled="!draft.driverEvents.axes.length" role="switch">Show driver event globals</label><label class="switch-label"><input type="checkbox" :checked="builtInDriverMonitoring" @change="setBuiltInDriverMonitoring(($event.target as HTMLInputElement).checked)" role="switch">Use built-in X/Y/Z mapping for display only (this browser)</label><p>Driver feedback is informational only and does not interlock motion. Manual reset requires a validated recovery configuration.</p><p>Reported OK is advisory. It does not confirm physical health, fresh feedback or position.</p><p v-if="!draft.driverEvents.axes.length">No profile mapping. A reviewed profile or controls patch can provide one.</p><div class="mapping" v-for="mapping in (sharedEventsSource.startsWith('Machine file:') ? profile.driverEvents.axes : draft.driverEvents.axes)" :key="mapping.axis"><strong>{{ mapping.axis }}</strong><span>{{ mapping.stateGlobals.join(', ') }}</span></div></section>
      <section class="settings-block"><h3>Strict driver interlock <span class="tag">{{ draft.driverFaults.enabled ? 'ENABLED' : 'DISABLED' }}</span></h3><p>Driver, latch, rehome and producer-validity mappings require reviewed profile import. Event display and strict interlocks are separate.</p></section>
-     <section class="settings-block"><header class="block-heading"><h3>Manual driver reset</h3><label class="switch-label"><input v-model="draft.driverReset.enabled" type="checkbox" role="switch">Enable reviewed bindings</label></header><p>Reset briefly releases holding torque: support Z. Y resets both gantry drivers. Homing remains separate.</p><p v-if="!draft.driverReset.axes.length">No reset bindings. Import a reviewed profile or controls patch.</p><div v-for="binding in draft.driverReset.axes" :key="binding.axis" class="reset-row"><label class="switch-label"><input v-model="binding.enabled" type="checkbox" role="switch">Reset {{ binding.axis }}</label><span>Board {{ binding.board }} · drivers {{ binding.drivers.join(' + ') }}</span><label>Reviewed wrapper macro<input v-model="binding.macro" type="text" spellcheck="false"></label></div></section>
+     <section class="settings-block"><header class="block-heading"><h3>Manual driver reset</h3><label class="switch-label"><input v-model="draft.driverReset.enabled" type="checkbox" role="switch">Enable Manual Driver Reset</label></header><p>Reset briefly releases holding torque: support Z. Y resets both gantry drivers. Homing remains separate.</p><p v-if="resetConfigurationMissing">Manual reset unavailable. Enable a reviewed axis binding with an applicable feedback mapping. For Display Only, import explicit feedback with the binding.</p><div v-for="binding in draft.driverReset.axes" :key="binding.axis" class="reset-row"><label class="switch-label"><input v-model="binding.enabled" type="checkbox" role="switch">Reset {{ binding.axis }}</label><span>Board {{ binding.board }} · drivers {{ binding.drivers.join(' + ') }} · {{ binding.feedback ? 'Independent reset feedback configured' : 'Uses existing driver-event mapping' }}</span><label>Reviewed wrapper macro<input v-model="binding.macro" type="text" spellcheck="false"></label></div></section>
     </template>
 
     <template v-if="section==='logs'">
