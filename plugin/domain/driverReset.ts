@@ -1,6 +1,28 @@
+import { discoverAxisDrivers, driverBoardIndex, driverId, nativeDriverStatus, type DriverModel, type PhysicalDriver } from './driverDiscovery';
 import { globalValue } from './modelFeedback';
 import type { DriverEventMapping } from './driverEvents';
-export interface DriverResetBinding { axis: string; board: number; drivers: number[]; macro: string; enabled: boolean; feedback?: DriverEventMapping }
+export type DriverResetBinding = { axis: string; macro: string; enabled: boolean; feedback?: DriverEventMapping } & (
+  { board: number; drivers: number[]; driverIds?: never } |
+  { driverIds: string[]; board?: never; drivers?: never }
+);
+
+export function resetDriverCount(binding: DriverResetBinding): number {
+  return (binding.driverIds ?? binding.drivers).length;
+}
+
+export function resetTargetMatches(model: DriverModel, binding: DriverResetBinding, detected: PhysicalDriver[]): boolean {
+  // Keep assignment order: feedback globals for a paired axis are positional.
+  if (detected.length !== resetDriverCount(binding)) return false;
+  if (binding.driverIds) return detected.every((id, index) => driverId(id) === binding.driverIds[index]);
+  return detected.every((id, index) => driverBoardIndex(model, id.board) === binding.board && id.driver === binding.drivers[index]);
+}
+
+export function requireResetTargets(model: DriverModel, binding: DriverResetBinding): string[] {
+  const detected = discoverAxisDrivers(model, binding.axis);
+  if (!detected) throw new Error('Complete controller driver assignment is required for reset');
+  if (!resetTargetMatches(model, binding, detected)) throw new Error('Reset binding differs from the controller driver assignment');
+  return detected.map(driverId);
+}
 export interface DriverResetSettings { enabled: boolean; axes: DriverResetBinding[] }
 export function resetFeedbackMapping(binding: DriverResetBinding, events: { enabled: boolean; axes: DriverEventMapping[] }, shared: boolean) {
   if (events.enabled) return events.axes.find(mapping => mapping.axis === binding.axis);
@@ -9,8 +31,11 @@ export function resetFeedbackMapping(binding: DriverResetBinding, events: { enab
 }
 
 export function resetReadback(model: any, binding: DriverResetBinding, mapping: DriverEventMapping) {
-  const statuses = binding.drivers.map(index => model?.boards?.[binding.board]?.drivers?.[index]?.status);
-  const known = statuses.length > 0 && statuses.every(value => Number.isSafeInteger(value) && value >= 0);
+  const detected = discoverAxisDrivers(model, binding.axis);
+  const statuses = detected && resetTargetMatches(model, binding, detected)
+    ? detected.map(id => nativeDriverStatus(model, id))
+    : Array.from({ length: resetDriverCount(binding) }, () => undefined);
+  const known = statuses.length > 0 && statuses.every(value => typeof value === 'number');
   return { known, fault: known && statuses.some(value => value === 512),
     clear: known && statuses.every(value => value === 0),
     rehome: globalValue(model, mapping.rehomeGlobal) === true,
@@ -26,6 +51,11 @@ export function assertResetSafeState(model: any) {
 }
 export function assertResetAdmission(model: any, binding: DriverResetBinding, mapping: DriverEventMapping) {
   if (!binding.enabled || binding.axis !== mapping.axis) throw new Error('Reset requires an enabled matching axis');
+  requireResetTargets(model, binding);
+  const count = resetDriverCount(binding);
+  if (mapping.stateGlobals.length !== count || mapping.faultGlobals.length !== count) {
+    throw new Error('Reset feedback requires one state and fault global per assigned driver');
+  }
   assertResetSafeState(model);
   if (mapping === binding.feedback) {
     const states = mapping.stateGlobals.map(name => globalValue(model, name));

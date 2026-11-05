@@ -1,7 +1,7 @@
 import { useMachineStore } from '@/stores/machine';
 import { normalizeProfile } from '../../domain/machineProfile';
 import { useCacheStore } from '@/stores/cache';
-import { assertResetAdmission, assertResetSafeState, assertResetOutcome, driverResetCode, resetFeedbackMapping } from '../../domain/driverReset';
+import { assertResetAdmission, assertResetSafeState, assertResetOutcome, driverResetCode, resetFeedbackMapping, requireResetTargets } from '../../domain/driverReset';
 import { sendCncCode } from './commandAdapter';
 import { LAB_MODE, selectedScenario, labConnected } from '../../lab/labState';
 import { recordDiagnostic } from '../../composables/browserDiagnosticBuffer';
@@ -34,6 +34,7 @@ export async function requestDriverReset(axis: string): Promise<string> {
     if (!profile.driverReset.enabled || !binding || !mapping) throw new Error('Reviewed reset binding and driver event mapping required');
     const before = await freshResetModel();
     assertResetAdmission(before, binding, mapping);
+    const targets = requireResetTargets(before, binding).join(',');
     const current = normalizeProfile(useCacheStore().plugins.DWCCNC?.machineProfile);
     current.driverEvents = effectiveDriverEvents(current.driverEvents);
     if (configuration !== JSON.stringify([current.driverReset, current.driverEvents, !current.driverEvents.enabled && Boolean(activeSharedDriverEvents())])) throw new Error('Reset configuration changed; confirm again');
@@ -51,6 +52,7 @@ export async function requestDriverReset(axis: string): Promise<string> {
       if (LAB_MODE) break; // Synthetic fixtures never pretend a real reset completed.
       await new Promise(resolve => setTimeout(resolve, 250));
     } while (performance.now() < deadline);
+    if (requireResetTargets(after, binding).join(',') !== targets) throw new Error('Controller driver assignment changed during reset');
     assertResetSafeState(after);
     assertResetOutcome(after, binding, mapping, operation);
     const result = `${axis}: reset readback clear. ${axis === 'Y' ? 'Home / square Y' : 'Home ' + axis} separately before movement. Position is not verified.`;

@@ -1,3 +1,4 @@
+import { driverId, parseDriverId } from './driverDiscovery';
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const globalName = (value: unknown) => typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
 
@@ -103,25 +104,40 @@ function validateProfileFields(value: Record<string, unknown>) {
     const axes = new Set(), drivers = new Set();
     for (const source of item.axes as unknown[]) {
       const binding = object(source, 'driverReset.axes');
-      if (!['X', 'Y', 'Z'].includes(String(binding.axis)) || axes.has(binding.axis)) fail('driverReset.axis', 'requires unique X/Y/Z axes');
+      if (!['X', 'Y', 'Z', 'A'].includes(String(binding.axis)) || axes.has(binding.axis)) fail('driverReset.axis', 'requires unique X/Y/Z/A axes');
       axes.add(binding.axis); bools(binding, ['enabled'], 'driverReset.binding');
-      if (!Number.isSafeInteger(binding.board) || Number(binding.board) < 0 || Number(binding.board) > 255) fail('driverReset.board', 'invalid board');
-      if (!Array.isArray(binding.drivers) || binding.drivers.length !== (binding.axis === 'Y' ? 2 : 1)) fail('driverReset.drivers', 'Y requires both gantry drivers; X/Z require one');
+      let targets: string[];
+      if (binding.driverIds !== undefined) {
+        if (binding.board !== undefined || binding.drivers !== undefined || !Array.isArray(binding.driverIds) || !binding.driverIds.length) {
+          fail('driverReset.driverIds', 'requires complete discovered driver identifiers');
+        }
+        targets = (binding.driverIds as unknown[]).map(value => {
+          const id = parseDriverId(value);
+          if (!id || driverId(id) !== value) throw new Error('driverReset.driverIds: invalid controller driver identifier');
+          return driverId(id);
+        });
+      } else {
+        if (!Number.isSafeInteger(binding.board) || Number(binding.board) < 0 || Number(binding.board) > 255) fail('driverReset.board', 'invalid board');
+        if (!Array.isArray(binding.drivers) || binding.drivers.length !== (binding.axis === 'Y' ? 2 : 1)) fail('driverReset.drivers', 'legacy Y requires both gantry drivers; X/Z/A require one');
+        targets = (binding.drivers as unknown[]).map(driver => {
+          if (!Number.isSafeInteger(driver) || Number(driver) < 0 || Number(driver) > 255) fail('driverReset.drivers', 'requires valid physical driver indexes');
+          return `legacy:${binding.board}:${driver}`;
+        });
+      }
+      for (const target of targets) {
+        if (drivers.has(target)) fail('driverReset.drivers', 'requires distinct physical driver identifiers');
+        drivers.add(target);
+      }
       if (binding.feedback !== undefined) {
         const feedback = object(binding.feedback, 'driverReset.feedback');
         if (feedback.axis !== binding.axis) fail('driverReset.feedback.axis', 'must match the reset axis');
         const names = [feedback.rehomeGlobal];
         for (const key of ['stateGlobals', 'faultGlobals']) {
           const globals = feedback[key];
-          if (!Array.isArray(globals) || globals.length !== (binding.drivers as unknown[]).length) fail(`driverReset.feedback.${key}`, 'requires one global per bound driver');
+          if (!Array.isArray(globals) || globals.length !== targets.length) fail(`driverReset.feedback.${key}`, 'requires one global per bound driver');
           names.push(...globals as unknown[]);
         }
         if (!names.every(globalName) || new Set(names).size !== names.length) fail('driverReset.feedback', 'requires distinct global identifiers');
-      }
-      for (const driver of binding.drivers as unknown[]) {
-        const key = `${binding.board}:${driver}`;
-        if (!Number.isSafeInteger(driver) || Number(driver) < 0 || Number(driver) > 255 || drivers.has(key)) fail('driverReset.drivers', 'requires distinct physical driver indexes');
-        drivers.add(key);
       }
       if (typeof binding.macro !== 'string' || !/^0:\/macros\/[A-Za-z0-9_ /.-]+\.g$/i.test(binding.macro) || binding.macro.includes('..')) fail('driverReset.macro', 'requires a reviewed macro path without quotes or traversal');
     }

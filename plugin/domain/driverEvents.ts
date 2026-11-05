@@ -7,8 +7,19 @@ const builtInDriverEvents: DriverEventSettings = {
     { axis: "X", stateGlobals: ["driverXState"], faultGlobals: ["driverXFault"], rehomeGlobal: "rehomeXRequired" },
     { axis: "Y", stateGlobals: ["driverY1State", "driverY2State"], faultGlobals: ["driverY1Fault", "driverY2Fault"], rehomeGlobal: "rehomeYRequired" },
     { axis: "Z", stateGlobals: ["driverZState"], faultGlobals: ["driverZFault"], rehomeGlobal: "rehomeZRequired" },
+    { axis: "A", stateGlobals: ["driverAState"], faultGlobals: ["driverAFault"], rehomeGlobal: "rehomeARequired" },
   ],
 };
+
+export function standardDriverFeedback(axis: string, count: number): DriverEventMapping | undefined {
+  const mapping = builtInDriverEvents.axes.find(item => item.axis === axis);
+  if (!mapping || (axis === 'Y' ? count !== 1 && count !== 2 : count !== 1)) return undefined;
+  return {
+    ...mapping,
+    stateGlobals: mapping.stateGlobals.slice(0, count),
+    faultGlobals: mapping.faultGlobals.slice(0, count),
+  };
+}
 
 export function readBuiltInDriverEvents(model: unknown, connected: boolean) {
   return readDriverEvents(builtInDriverEvents, model, connected);
