@@ -27,18 +27,3 @@ For WASM include the parser, exact dependency resolution, toolchain and
 binding/optimization inputs. Verify retrieval and a clean build from the
 delivered inputs. A repository archive alone does not establish completeness.
 
-## Open publication gates
-
-- Obtain the original ISC viewer copyright notice. Preserve its permission
-  text and document MillDeck's four build-time adaptations.
-- Confirm which Babylon.js NOTICE entries apply to the shipped bundle.
-  The upstream NOTICE is retained verbatim as provenance.
-- Preserve the Tween.js MIT copyright and permission text.
-- Verify Rust/WASM source and build provenance, exact Cargo resolution and
-  linked-code attribution, including the Rust runtime as applicable.
-  The existing bytes are retained. The compile list does not establish
-  the linked dependency list.
-- Verify recipient access to complete Corresponding Source and applicable
-  license material before distributing the installable ZIP.
-- Resolve the outstanding security review and document separately authorized
-  hardware acceptance before making corresponding release claims.
