@@ -732,15 +732,15 @@ const {readDriverEvents}=await load('plugin/domain/driverEvents.ts');
 test('built-in driver display converges from independent snapshots without replaying transitions', async () => {
  const {readBuiltInDriverEvents} = await load('plugin/domain/driverEvents.ts');
  const healthy = {};
- for (const driver of ['X', 'Y1', 'Y2', 'Z']) {
+ for (const driver of ['X', 'Y1', 'Y2', 'Z', 'A']) {
   healthy[`driver${driver}State`] = 'OK';
   healthy[`driver${driver}Fault`] = false;
  }
- for (const axis of ['X', 'Y', 'Z']) healthy[`rehome${axis}Required`] = false;
+ for (const axis of ['X', 'Y', 'Z', 'A']) healthy[`rehome${axis}Required`] = false;
  const read = (values, connected = true) => readBuiltInDriverEvents({global: new Map(Object.entries(values))}, connected).map(event => event.state);
- const ok = ['REPORTED_OK', 'REPORTED_OK', 'REPORTED_OK'];
+ const ok = ['REPORTED_OK', 'REPORTED_OK', 'REPORTED_OK', 'REPORTED_OK'];
  assert.deepEqual(read(healthy), ok);
- for (const [driver, index] of [['X', 0], ['Y1', 1], ['Y2', 1], ['Z', 2]]) {
+ for (const [driver, index] of [['X', 0], ['Y1', 1], ['Y2', 1], ['Z', 2], ['A', 3]]) {
   const snapshot = {...healthy, [`driver${driver}Fault`]: true};
   const expected = [...ok];
   expected[index] = 'FAULT';
@@ -748,13 +748,13 @@ test('built-in driver display converges from independent snapshots without repla
   assert.deepEqual(readBuiltInDriverEvents({global: {...snapshot}}, true).map(event => event.state), expected);
  }
  const both = {...healthy, driverY1State: 'FAULT', driverY2Fault: 1, rehomeYRequired: true, driverZFault: true};
- assert.deepEqual(read(both), ['REPORTED_OK', 'FAULT', 'FAULT']);
- assert.deepEqual(read(both, false), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+ assert.deepEqual(read(both), ['REPORTED_OK', 'FAULT', 'FAULT', 'REPORTED_OK']);
+ assert.deepEqual(read(both, false), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
  assert.deepEqual(read({...both}), read(both));
  assert.deepEqual(read(healthy), ok);
- assert.deepEqual(read({...healthy, rehomeXRequired: true, rehomeYRequired: 1, rehomeZRequired: true}), ['REHOME', 'REHOME', 'REHOME']);
- assert.deepEqual(read({...healthy, driverXState: 'ok', driverY2Fault: 'false', rehomeZRequired: undefined}), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
- assert.deepEqual(read({}), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+ assert.deepEqual(read({...healthy, rehomeXRequired: true, rehomeYRequired: 1, rehomeZRequired: true, rehomeARequired: true}), ['REHOME', 'REHOME', 'REHOME', 'REHOME']);
+ assert.deepEqual(read({...healthy, driverXState: 'ok', driverY2Fault: 'false', rehomeZRequired: undefined, driverAState: undefined}), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+ assert.deepEqual(read({}), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
 });
 const {eventCategory,normalizeEventFilter,EVENT_CATEGORIES}=await load('plugin/domain/eventFilter.ts');
 test('work-zero markers require accepted command and matching readback; jogging retains the setup marker',()=>{
@@ -821,7 +821,32 @@ test('lighting and driver-event patches preserve strict driver admission and unr
 const resetDomain = await load('plugin/domain/driverReset.ts');
 const resetBinding = {axis:'Y',board:0,drivers:[1,2],macro:'0:/macros/mock-reset-y.g',enabled:true};
 const resetMapping = {axis:'Y',stateGlobals:['ys1','ys2'],faultGlobals:['yf1','yf2'],rehomeGlobal:'yh'};
-function resetModel() { return {state:{status:'idle',upTime:100},spindles:[{state:'stopped',current:0}],boards:[{drivers:[{status:0},{status:512},{status:0}]}],global:{vfdConnected:true,vfdRunning:false,vfdActualRpm:0,yh:false,yf1:true,yf2:false}}; }
+function resetModel() { return {move:{axes:[{letter:'X',drivers:['0.0']},{letter:'Y',drivers:['0.1','0.2']},{letter:'Z',drivers:['0.3']},{letter:'A',drivers:['0.4']}]},state:{status:'idle',upTime:100},spindles:[{state:'stopped',current:0}],boards:[{canAddress:0,drivers:[{status:0},{status:512},{status:0}]}],global:{vfdConnected:true,vfdRunning:false,vfdActualRpm:0,yh:false,yf1:true,yf2:false}}; }
+const discovery = await load('plugin/domain/driverDiscovery.ts');
+test('RRF driver discovery uses axis letter, complete DriverIds and CAN address', () => {
+  const reference = resetModel();
+  for (const [axis, ids] of Object.entries({ X: ['0.0'], Y: ['0.1', '0.2'], Z: ['0.3'], A: ['0.4'] })) {
+    assert.deepEqual(discovery.discoverAxisDrivers(reference, axis).map(discovery.driverId), ids);
+  }
+  reference.move.axes = [
+    { letter: 'B', drivers: ['3.8'] },
+    { letter: 'Y', drivers: [{ board: 24, driver: 7 }, '11', '2.5'] },
+    { letter: 'X', drivers: [{ board: null, driver: 9 }] },
+  ];
+  assert.deepEqual(discovery.discoverAxisDrivers(reference, 'Y').map(discovery.driverId), ['24.7', '0.11', '2.5']);
+  assert.deepEqual(discovery.discoverAxisDrivers(reference, 'X').map(discovery.driverId), ['0.9']);
+  assert.equal(discovery.discoverAxisDrivers(reference, 'A'), null);
+  for (const axes of [undefined, [], [{ letter: 'Y' }], [{ letter: 'Y', drivers: ['0.1', null] }],
+    [{ letter: 'Y', drivers: ['0.1', '0.1'] }], [{ letter: 'Y', drivers: ['0.1'] }, { letter: 'X', drivers: ['0.1'] }]]) {
+    assert.equal(discovery.discoverAxisDrivers({ move: { axes } }, 'Y'), null);
+  }
+  const native = { boards: [{ canAddress: 0, drivers: [] }, { canAddress: 24, drivers: [{ status: 512 }] }, { canAddress: 2, drivers: null }] };
+  assert.equal(discovery.nativeDriverStatus(native, { board: 24, driver: 0 }), 512);
+  assert.equal(discovery.nativeDriverStatus(native, { board: 2, driver: 0 }), null);
+  assert.equal(discovery.nativeDriverStatus(native, { board: 1, driver: 0 }), undefined);
+  assert.equal(discovery.nativeDriverStatus(native, { board: 24, driver: 1 }), undefined);
+});
+
 test('driver reset admits paired external fault only with known idle and stopped spindle/VFD',()=>{
   assert.equal(resetDomain.assertResetAdmission(resetModel(),resetBinding,resetMapping).fault,true);
   for(const mutate of [m=>m.state.status='processing',m=>m.spindles[0].state='forward',m=>m.spindles[0].current=1,m=>m.global.vfdConnected=false,m=>m.global.vfdRunning=true,m=>m.global.vfdActualRpm=null,m=>delete m.global.yh,m=>m.boards[0].drivers[2].status=null,m=>m.boards[0].drivers[1].status=0,m=>m.boards[0].drivers[1].status=513]) {
@@ -843,10 +868,10 @@ test('reset invokes one reviewed wrapper with a distinct request token and no in
   Object.assign(m.global,{cncResetAxis:'Y',cncResetOperation:122,cncResetOutcome:'success'});assert.throws(()=>resetDomain.assertResetOutcome(m,resetBinding,resetMapping,123));
   m.global.cncResetOperation=123;assert.equal(resetDomain.assertResetOutcome(m,resetBinding,resetMapping,123).rehome,true);
   m.global.cncResetOutcome='started';assert.throws(()=>resetDomain.assertResetOutcome(m,resetBinding,resetMapping,123));
-});test('reset profile rejects injection, reused physical drivers, single Y and unmapped A',()=>{
+});test('reset profile rejects injection, reused physical drivers, single Y and unsupported axes',()=>{
   const settings={enabled:true,axes:[resetBinding]};
   assert.equal(profiles.normalizeProfile({driverReset:settings}).driverReset.axes[0].axis,'Y');
-  for(const binding of [{...resetBinding,macro:'0:/macros/bad.g"\nM3'},{...resetBinding,macro:'0:/macros/../bad.g'},{...resetBinding,drivers:[1]},{...resetBinding,drivers:[1,1]},{...resetBinding,axis:'A',drivers:[4]}]) assert.throws(()=>profiles.normalizeProfile({driverReset:{enabled:true,axes:[binding]}}));
+  for(const binding of [{...resetBinding,macro:'0:/macros/bad.g"\nM3'},{...resetBinding,macro:'0:/macros/../bad.g'},{...resetBinding,drivers:[1]},{...resetBinding,drivers:[1,1]},{...resetBinding,axis:'B',drivers:[4]},{...resetBinding,axis:'A',drivers:[4,5]}]) assert.throws(()=>profiles.normalizeProfile({driverReset:{enabled:true,axes:[binding]}}));
 });
 test('event fault/rehome blocks normal plugin actions; homing remains separate and stop available',()=>{
   const machine={connected:true,status:'idle',homedAxes:['X','Y'],jobLoaded:true,driverEvents:[{axis:'Y',state:'FAULT'}]};
@@ -875,6 +900,154 @@ test('reset transport sends exactly one guarded macro, independently verifies ma
     assert.match(await resetAdapter.requestDriverReset('Y'),/Home \/ square Y/);assert.equal(reads,2);assert.equal(machine.calls.length,1);assert.match(machine.calls[0][0],/^M98 .* R\d+$/);
   });
 });
+test('configured rotary A requires its own fault and verifies only a correlated A reset', async () => {
+  await withResetTransport(async profile => {
+    const mapping = { axis: 'A', stateGlobals: ['as1'], faultGlobals: ['af1'], rehomeGlobal: 'ah' };
+    profile.driverEvents = { enabled: false, axes: [] };
+    profile.driverReset.axes = [{ axis: 'A', board: 0, drivers: [4], enabled: true, macro: '0:/macros/mock-reset-a.g', feedback: mapping }];
+    let status = 0;
+    globalThis.fetch = async () => ({ ok: true, json: async () => {
+      const model = resetModel();
+      model.boards[0].drivers[4] = { status };
+      Object.assign(model.global, { as1: 'FAULT', af1: true, ah: false });
+      if (machine.calls.length) {
+        const operation = Number(machine.calls[0][0].match(/ R(\d+)$/)[1]);
+        model.boards[0].drivers[4].status = 0;
+        Object.assign(model.global, { af1: false, ah: true, cncResetOperation: operation, cncResetAxis: 'A', cncResetOutcome: 'success' });
+      }
+      return model;
+    }});
+    await assert.rejects(resetAdapter.requestDriverReset('A'), /mapped external-driver fault/);
+    assert.equal(machine.calls.length, 0);
+    status = 512;
+    assert.match(await resetAdapter.requestDriverReset('A'), /Home A separately/);
+    assert.equal(machine.calls.length, 1);
+    assert.match(machine.calls[0][0], /^M98 P"0:\/macros\/mock-reset-a\.g" R\d+$/);
+  });
+});
+function configureRotaryReset(profile) {
+  profile.driverEvents = { enabled: false, axes: [] };
+  const binding = { axis: 'A', board: 0, drivers: [4], enabled: true, macro: '0:/macros/mock-reset-a.g',
+    feedback: { axis: 'A', stateGlobals: ['as1'], faultGlobals: ['af1'], rehomeGlobal: 'ah' } };
+  profile.driverReset.axes = [binding];
+  const model = resetModel();
+  model.boards[0].drivers[4] = { status: 512 };
+  Object.assign(model.global, { as1: 'FAULT', af1: true, ah: false });
+  return { binding, model };
+}
+
+test('rotary A rejects unsafe inputs before issuing any command', async () => {
+  const cases = [
+    ['missing binding', p => { p.driverReset.axes = []; }, /binding|axes/],
+    ['incomplete feedback', (_, b) => { b.feedback.faultGlobals = []; }, /feedback/],
+    ['missing controller feedback', (_, _b, m) => { delete m.global.as1; }, /known state/],
+    ['unknown physical status', (_, _b, m) => { m.boards[0].drivers[4].status = null; }, /mapped external-driver fault/],
+    ['wrong board', (_, b) => { b.board = 1; }, /differs from the controller driver assignment/],
+    ['wrong driver', (_, b) => { b.drivers = [1]; }, /differs from the controller driver assignment/],
+    ['missing axis assignment', (_, _b, m) => { delete m.move; }, /Complete controller driver assignment/],
+    ['missing macro', (_, b) => { delete b.macro; }, /macro/],
+    ['invalid macro', (_, b) => { b.macro = '0:/macros/../bad.g'; }, /macro/],
+    ['not idle', (_, _b, m) => { m.state.status = 'processing'; }, /idle controller/],
+    ['spindle running', (_, _b, m) => { m.spindles[0].current = 1; }, /spindle outputs/],
+    ['VFD running', (_, _b, m) => { m.global.vfdRunning = true; }, /stopped VFD/],
+    ['fresh snapshot unavailable', () => { throw new Error('fresh snapshot unavailable'); }, /fresh snapshot unavailable/],
+  ];
+  for (const [name, mutate, expected] of cases) {
+    await withResetTransport(async profile => {
+      const { binding, model } = configureRotaryReset(profile);
+      if (name !== 'fresh snapshot unavailable') mutate(profile, binding, model);
+      globalThis.fetch = async (_url, options) => {
+        assert.equal(options.cache, 'no-store');
+        if (name === 'fresh snapshot unavailable') mutate();
+        return { ok: true, json: async () => model };
+      };
+      await assert.rejects(resetAdapter.requestDriverReset('A'), expected, name);
+      assert.equal(machine.calls.length, 0, name);
+    });
+  }
+});
+
+test('rotary A rejects a concurrent request and an outcome from another axis', async () => {
+  await withResetTransport(async profile => {
+    const { model } = configureRotaryReset(profile);
+    let release;
+    globalThis.fetch = () => new Promise(resolve => {
+      release = () => resolve({ ok: true, json: async () => model });
+    });
+    const pending = resetAdapter.requestDriverReset('A');
+    await assert.rejects(resetAdapter.requestDriverReset('A'), /pending/);
+    assert.equal(machine.calls.length, 0);
+    globalThis.fetch = async () => ({ ok: true, json: async () => {
+      const operation = Number(machine.calls[0][0].match(/ R(\d+)$/)[1]);
+      model.boards[0].drivers[4].status = 0;
+      Object.assign(model.global, { af1: false, ah: true, cncResetOperation: operation, cncResetAxis: 'X', cncResetOutcome: 'success' });
+      return model;
+    }});
+    release();
+    await assert.rejects(pending, /Reset not verified/);
+    assert.equal(machine.calls.length, 1);
+  });
+});
+
+test('single-driver Y with a reviewed discovered target resets on SBC without a motion-policy change', async () => {
+  await withResetTransport(async profile => {
+    profile.driverEvents = { enabled: false, axes: [] };
+    const feedback = { axis: 'Y', stateGlobals: ['ys1'], faultGlobals: ['yf1'], rehomeGlobal: 'yh' };
+    profile.driverReset.axes = [{ axis: 'Y', driverIds: ['24.0'], macro: resetBinding.macro, enabled: true, feedback }];
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, '/machine/status');
+      assert.equal(options.cache, 'no-store');
+      const model = resetModel();
+      model.move.axes = [{ letter: 'Y', drivers: ['24.0'] }];
+      model.boards.push({ canAddress: 24, drivers: [{ status: 512 }] });
+      Object.assign(model.global, { ys1: 'FAULT' });
+      if (machine.calls.length) {
+        model.boards[1].drivers[0].status = 0;
+        Object.assign(model.global, { yf1: false, yh: true, cncResetOperation: Number(machine.calls[0][0].match(/ R(\d+)$/)[1]), cncResetAxis: 'Y', cncResetOutcome: 'success' });
+      }
+      return { ok: true, json: async () => model };
+    };
+    machine.isSbcMode = false;
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /Connected SBC session required/);
+    assert.equal(machine.calls.length, 0);
+    machine.isSbcMode = true;
+    assert.match(await resetAdapter.requestDriverReset('Y'), /reset readback clear/);
+    assert.equal(machine.calls.length, 1);
+  });
+});
+
+test('driver reset rejects remapped legacy and discovered targets even when the old output is in alarm', async () => {
+  for (const automatic of [false, true]) {
+    await withResetTransport(async profile => {
+      if (automatic) profile.driverReset.axes = [{ axis: 'Y', driverIds: ['0.1', '0.2'], macro: resetBinding.macro, enabled: true }];
+      const model = resetModel();
+      model.move.axes = [{ letter: 'Y', drivers: ['0.0', '0.2'] }];
+      globalThis.fetch = async () => ({ ok: true, json: async () => model });
+      await assert.rejects(resetAdapter.requestDriverReset('Y'), /differs from the controller driver assignment/);
+      assert.equal(machine.calls.length, 0);
+      model.move.axes[0].drivers = ['0.1', '0.2'];
+      model.boards[0].drivers[2].status = null;
+      await assert.rejects(resetAdapter.requestDriverReset('Y'), /mapped external-driver fault/);
+      assert.equal(machine.calls.length, 0);
+    });
+  }
+});
+
+test('a mapping change after dispatch invalidates reset readback without retry', async () => {
+  await withResetTransport(async () => {
+    globalThis.fetch = async () => {
+      const model = resetModel();
+      if (machine.calls.length) {
+        model.move.axes = [{ letter: 'Y', drivers: ['0.0', '0.2'] }];
+        Object.assign(model.global, { cncResetOperation: Number(machine.calls[0][0].match(/ R(\d+)$/)[1]), cncResetAxis: 'Y', cncResetOutcome: 'success' });
+      }
+      return { ok: true, json: async () => model };
+    };
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /differs from the controller driver assignment/);
+    assert.equal(machine.calls.length, 1);
+  });
+});
+
 test('independent Display Only reset sends one verified paired reset and does not activate motion interlocks', async () => {
   await withResetTransport(async profile => {
     profile.driverEvents = { enabled: false, axes: [] };

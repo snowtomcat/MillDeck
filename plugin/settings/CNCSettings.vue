@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { useMachineStore } from '@/stores/machine';
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { builtInDriverMonitoring, setBuiltInDriverMonitoring, statusDisplayUnits, setStatusDisplayUnits } from '../composables/useStatusDisplay';
 import { viewerTable, saveViewerTable } from '../composables/useViewerTable';
@@ -9,9 +10,12 @@ import { pluginVersion, dwcVersion } from '../domain/buildInfo';
 import { useCncSettings } from '../composables/useCncSettings';
 import { cloneProfile, normalizeProfile, DEFAULT_CNC_PROFILE, type CncActionId } from '../domain/machineProfile';
 import { activeSharedDriverEvents, sharedEventsSource } from '../composables/useSharedDriverEvents';
-import { resetFeedbackMapping } from '../domain/driverReset';
+import { discoverAxisDrivers, driverId } from '../domain/driverDiscovery';
+import { resetDriverCount, resetTargetMatches, resetFeedbackMapping, type DriverResetBinding } from '../domain/driverReset';
 import { applyControlsPatch } from '../domain/controlsPatch';
-import { LAB_MODE } from '../lab/labState';
+import { assertProfileAdmission } from '../domain/profileAdmission';
+import { standardDriverFeedback } from '../domain/driverEvents';
+import { LAB_MODE, selectedScenario, labConnected } from '../lab/labState';
 import MachineUtilitiesSettings from './MachineUtilitiesSettings.vue';
 import SettingsActionRow from './SettingsActionRow.vue';
 import SettingsPolicy from './SettingsPolicy.vue';
@@ -19,11 +23,120 @@ import SettingsPolicy from './SettingsPolicy.vue';
 const { profile, profileError, saveProfile } = useCncSettings();
 const draft = ref(cloneProfile(profile.value));
 const baseline = ref(JSON.stringify(draft.value));
-const resetConfigurationMissing = computed(() => {
- const shared = activeSharedDriverEvents();
- const events = shared ?? draft.value.driverEvents;
- return !draft.value.driverReset.axes.some(binding => binding.enabled && resetFeedbackMapping(binding, events, Boolean(shared)));
+const sharedDriverEvents = computed(() => activeSharedDriverEvents());
+const strictDriverInterlock = computed(() =>
+ (LAB_MODE ? selectedScenario.value.driverFaultFixture?.settings : undefined) ?? profile.value.driverFaults,
+);
+const feedbackPreferenceAvailable = computed(() =>
+ !profileError.value && !strictDriverInterlock.value.enabled && !sharedDriverEvents.value && !profile.value.driverEvents.axes.length,
+);
+const feedbackMode = computed(() => {
+ if (profileError.value) return null;
+ if (strictDriverInterlock.value.enabled) return 'safety';
+ if (!feedbackPreferenceAvailable.value) return null;
+ return builtInDriverMonitoring.value ? 'display' : 'none';
 });
+function selectFeedbackMode(display: boolean) {
+ if (feedbackPreferenceAvailable.value) setBuiltInDriverMonitoring(display);
+}
+const resetAxes = ['X', 'Y', 'Z', 'A'] as const;
+const machine = useMachineStore();
+const discoveryModel = computed(() => LAB_MODE
+ ? (labConnected.value ? selectedScenario.value.driverFaultFixture?.model ?? null : null)
+ : (machine.isConnected && !machine.isConnecting && !machine.isReconnecting && !machine.isDisconnecting ? machine.model : null));
+function detectedDrivers(axis: string) {
+ return discoverAxisDrivers(discoveryModel.value, axis);
+}
+function driverAssignment(axis: string) {
+ return detectedDrivers(axis)?.map(driverId).join(', ') ?? 'Unavailable';
+}
+const availableResetAxes = computed(() =>
+ resetAxes.filter(axis => !draft.value.driverReset.axes.some(binding => binding.axis === axis)),
+);
+function addResetBinding(axis: typeof resetAxes[number]) {
+ const detected = detectedDrivers(axis);
+ if (!detected || !availableResetAxes.value.includes(axis)) return;
+ draft.value.driverReset.axes.push({
+  axis, enabled: false, driverIds: detected.map(driverId), macro: '',
+  feedback: needsExplicitResetFeedback.value ? standardDriverFeedback(axis, detected.length) : undefined,
+ });
+}
+function removeResetBinding(index: number) {
+ draft.value.driverReset.axes.splice(index, 1);
+ if (!draft.value.driverReset.axes.length) draft.value.driverReset.enabled = false;
+}
+const resetEventSettings = computed(() => sharedDriverEvents.value ?? draft.value.driverEvents);
+const needsExplicitResetFeedback = computed(() =>
+ !sharedDriverEvents.value && !resetEventSettings.value.enabled && !resetEventSettings.value.axes.length,
+);
+function resetFeedbackLabel(binding: DriverResetBinding): string {
+ const mapping = resetFeedbackMapping(binding, resetEventSettings.value, Boolean(sharedDriverEvents.value));
+ if (!mapping) return 'Feedback required';
+ if (!needsExplicitResetFeedback.value) return 'Driver-event feedback';
+ const standard = standardDriverFeedback(binding.axis, resetDriverCount(binding));
+ return standard && standard.rehomeGlobal === mapping.rehomeGlobal &&
+  standard.stateGlobals.join() === mapping.stateGlobals.join() &&
+  standard.faultGlobals.join() === mapping.faultGlobals.join()
+  ? 'Standard feedback' : 'Custom feedback';
+}
+function useStandardResetFeedback(binding: DriverResetBinding) {
+ const mapping = standardDriverFeedback(binding.axis, resetDriverCount(binding));
+ if (mapping) binding.feedback = mapping;
+}
+function updateResetFeedback(
+ binding: DriverResetBinding,
+ key: 'stateGlobals' | 'faultGlobals' | 'rehomeGlobal',
+ event: Event,
+ index = 0,
+) {
+ const value = (event.target as HTMLInputElement).value.trim();
+ const feedback = binding.feedback ?? {
+  axis: binding.axis,
+  stateGlobals: Array.from({ length: resetDriverCount(binding) }, () => ''),
+  faultGlobals: Array.from({ length: resetDriverCount(binding) }, () => ''),
+  rehomeGlobal: '',
+ };
+ if (key === 'rehomeGlobal') feedback.rehomeGlobal = value;
+ else feedback[key][index] = value;
+ if (feedback.rehomeGlobal || feedback.stateGlobals.some(Boolean) || feedback.faultGlobals.some(Boolean)) {
+  binding.feedback = feedback;
+ } else {
+  delete binding.feedback;
+ }
+}
+function resetAssignmentIssue(binding: DriverResetBinding): string {
+ const model = discoveryModel.value;
+ const detected = detectedDrivers(binding.axis);
+ if (!model || !detected) return 'Controller assignment unavailable. Reset is blocked.';
+ if (!resetTargetMatches(model, binding, detected)) {
+  const saved = binding.driverIds?.join(', ') ?? ('board index ' + binding.board + ', outputs ' + binding.drivers?.join(', '));
+  return 'Saved reset target (' + saved + ') differs from RRF. Review the reset macro and binding.';
+ }
+ return '';
+}
+function resetBindingIssue(binding: DriverResetBinding): string {
+ const assignmentIssue = resetAssignmentIssue(binding);
+ if (assignmentIssue) return assignmentIssue;
+ const shared = sharedDriverEvents.value;
+ const events = resetEventSettings.value;
+ try {
+  assertProfileAdmission({ driverReset: { enabled: true, axes: [binding] } });
+ } catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith('driverReset.macro:')) return 'Enter the full reset macro path, starting with 0:/macros/ and ending in .g.';
+  if (message.startsWith('driverReset.feedback')) return 'Enter a distinct controller variable name in every reset feedback field.';
+  return message;
+ }
+ const mapping = resetFeedbackMapping(binding, events, Boolean(shared));
+ if (!mapping || mapping.stateGlobals.length !== resetDriverCount(binding) || mapping.faultGlobals.length !== resetDriverCount(binding)) {
+  return shared || events.enabled || events.axes.length
+   ? 'The current driver-event configuration does not provide reset feedback for this axis.'
+   : 'Set the required controller variables in Advanced feedback.';
+ }
+ return binding.enabled ? '' : 'Turn on the switch for this axis to use this binding.';
+}
+const resetBindingIssues = computed(() => draft.value.driverReset.axes.map(resetBindingIssue));
+const resetConfigurationMissing = computed(() => !resetBindingIssues.value.includes(''));
 const dirty = computed(() => JSON.stringify(draft.value) !== baseline.value);
 const changeCount = computed(() => countChanges(JSON.parse(baseline.value), draft.value));
 function countChanges(a: any, b: any): number {
@@ -76,6 +189,9 @@ const jogRows = computed(() => [
 function togglePreset(id: string) { presetsAdvanced.value = presetsAdvanced.value.includes(id) ? presetsAdvanced.value.filter(i => i !== id) : [...presetsAdvanced.value,id]; }
 function loadDraft() { draft.value = cloneProfile(profile.value); baseline.value = JSON.stringify(draft.value); error.value = ''; }
 watch(profile, () => { if (!dirty.value) loadDraft(); }, {deep:true});
+watch(() => draft.value.driverReset, () => {
+ if (error.value.startsWith('driverReset.')) error.value = '';
+}, { deep: true });
 function confirmLeave() { return !(dirty.value || tableDirty.value) || window.confirm('Leave CNC Settings and discard unsaved changes?'); }
 onBeforeRouteLeave(confirmLeave);
 onBeforeRouteUpdate((to, from) => to.path === from.path || confirmLeave());
@@ -106,7 +222,7 @@ function filterEvents(event: Event) { const el=event.target as HTMLInputElement;
   <header class="settings-title"><div><h1>CNC Settings</h1><p>{{ draft.profileName }} <span>· {{ LAB_MODE ? 'Lab preview' : 'Plugin ' + pluginVersion }}</span></p></div><span v-if="LAB_MODE" class="lab-badge">SIMULATED</span></header>
   <div class="settings-layout">
    <nav class="settings-nav" aria-label="CNC settings sections"><button v-for="item in sections" :key="item.id" type="button" :class="{selected:section===item.id}" :aria-current="section===item.id ? 'page' : undefined" @click="section=item.id"><v-icon size="24">{{ item.icon }}</v-icon>{{ item.label }}</button></nav>
-   <main class="settings-content">
+   <main class="settings-content" :class="{ 'drivers-settings': section === 'drivers' }">
     <header class="section-title"><div><h2>{{ heading }}</h2><p>{{ subtitles[section] }}</p></div><span class="scope">Profile settings</span></header>
     <MachineUtilitiesSettings v-if="section === 'utilities'" :settings="draft.machineUtilities" />
     <div aria-live="polite"><v-alert v-if="profileError" type="error" variant="tonal" class="mb-4">Saved profile rejected; commands blocked: {{ profileError }}</v-alert><v-alert v-if="error" type="error" variant="tonal" closable @click:close="error=''" class="mb-4">{{ error }}</v-alert><v-alert v-if="notice" type="info" variant="tonal" closable @click:close="notice=''" class="mb-4">{{ notice }}</v-alert></div>
@@ -135,9 +251,93 @@ function filterEvents(event: Event) { const el=event.target as HTMLInputElement;
     <section v-if="section==='probing'" class="settings-block"><h3>Inputs & selection</h3><p>Before probing, verify contact detection, bounded Z travel and plate thickness in the actual macro. Confirmation cannot verify physical setup.</p><div class="form-grid three"><label>Primary probe<select v-model="draft.probes.primary"><option value="wired">Wired</option><option value="wireless">Wireless</option></select></label><label>Wired input index<input v-model.number="draft.probes.wiredIndex" type="number" min="0" step="1"></label><label>Wireless input index<input v-model.number="draft.probes.wirelessIndex" type="number" min="0" step="1"></label></div></section>
 
     <template v-if="section==='drivers'">
-     <section class="settings-block"><h3>Reported driver events</h3><p class="source">Source: {{ sharedEventsSource }}</p><label class="switch-label" v-if="sharedEventsSource.startsWith('Machine file:')"><input type="checkbox" :checked="profile.driverEvents.enabled" disabled role="switch">Driver events · machine file (read only)</label><label v-else class="switch-label"><input v-model="draft.driverEvents.enabled" type="checkbox" :disabled="!draft.driverEvents.axes.length" role="switch">Show driver event globals</label><label class="switch-label"><input type="checkbox" :checked="builtInDriverMonitoring" @change="setBuiltInDriverMonitoring(($event.target as HTMLInputElement).checked)" role="switch">Use built-in X/Y/Z mapping for display only (this browser)</label><p>Driver feedback is informational only and does not interlock motion. Manual reset requires a validated recovery configuration.</p><p>Reported OK is advisory. It does not confirm physical health, fresh feedback or position.</p><p v-if="!draft.driverEvents.axes.length">No profile mapping. A reviewed profile or controls patch can provide one.</p><div class="mapping" v-for="mapping in (sharedEventsSource.startsWith('Machine file:') ? profile.driverEvents.axes : draft.driverEvents.axes)" :key="mapping.axis"><strong>{{ mapping.axis }}</strong><span>{{ mapping.stateGlobals.join(', ') }}</span></div></section>
-     <section class="settings-block"><h3>Strict driver interlock <span class="tag">{{ draft.driverFaults.enabled ? 'ENABLED' : 'DISABLED' }}</span></h3><p>Driver, latch, rehome and producer-validity mappings require reviewed profile import. Event display and strict interlocks are separate.</p></section>
-     <section class="settings-block"><header class="block-heading"><h3>Manual driver reset</h3><label class="switch-label"><input v-model="draft.driverReset.enabled" type="checkbox" role="switch">Enable Manual Driver Reset</label></header><p>Reset briefly releases holding torque: support Z. Y resets both gantry drivers. Homing remains separate.</p><p v-if="resetConfigurationMissing">Manual reset unavailable. Enable a reviewed axis binding with an applicable feedback mapping. For Display Only, import explicit feedback with the binding.</p><div v-for="binding in draft.driverReset.axes" :key="binding.axis" class="reset-row"><label class="switch-label"><input v-model="binding.enabled" type="checkbox" role="switch">Reset {{ binding.axis }}</label><span>Board {{ binding.board }} · drivers {{ binding.drivers.join(' + ') }} · {{ binding.feedback ? 'Independent reset feedback configured' : 'Uses existing driver-event mapping' }}</span><label>Reviewed wrapper macro<input v-model="binding.macro" type="text" spellcheck="false"></label></div></section>
+     <section class="settings-block">
+      <fieldset class="feedback-modes" aria-describedby="feedback-mode-status">
+       <legend>Driver Feedback Mode</legend>
+       <label class="feedback-mode">
+        <input type="radio" name="driver-feedback-mode" :checked="feedbackMode === 'none'" :disabled="!feedbackPreferenceAvailable" @change="selectFeedbackMode(false)">
+        <span><strong>Not Configured</strong><small>Built-in monitoring is off. Existing safety policies still apply.</small></span>
+       </label>
+       <label class="feedback-mode">
+        <input type="radio" name="driver-feedback-mode" :checked="feedbackMode === 'display'" :disabled="!feedbackPreferenceAvailable" @change="selectFeedbackMode(true)">
+        <span><strong>Display Only</strong><small>Built-in X/Y/Z/A status in this browser, without additional motion interlocks.</small></span>
+       </label>
+       <label class="feedback-mode">
+        <input type="radio" name="driver-feedback-mode" :checked="feedbackMode === 'safety'" disabled>
+        <span><strong>Safety Integrated</strong><small>Strict feedback checks apply to command admission. Requires a reviewed safety profile.</small></span>
+       </label>
+      </fieldset>
+      <p id="feedback-mode-status" class="feedback-mode-status" role="status">
+       <template v-if="profileError">Configuration invalid. Review the profile error before changing driver settings.</template>
+       <template v-else-if="strictDriverInterlock.enabled">Strict feedback checks are enabled. This does not confirm fresh or healthy feedback.</template>
+       <template v-else-if="sharedDriverEvents || profile.driverEvents.axes.length">{{ sharedDriverEvents ? 'Legacy machine-file' : 'Profile' }} driver-event configuration is in effect. Events are {{ profile.driverEvents.enabled ? 'enabled and can affect command admission' : 'disabled by this configuration' }}. Strict feedback checks are off.</template>
+       <template v-else>Display preference saves in this browser. Safety Integrated is not configured.</template>
+      </p>
+     </section>
+     <section class="settings-block">
+      <header class="block-heading"><h3>Manual Driver Reset</h3><label class="switch-label"><input v-model="draft.driverReset.enabled" type="checkbox" role="switch" :disabled="!draft.driverReset.enabled && resetConfigurationMissing" :aria-describedby="resetConfigurationMissing ? 'manual-reset-availability' : undefined">Enable Manual Driver Reset</label></header>
+      <p>Reset works in Display Only with a configured binding. It briefly releases holding torque. Support Z. For paired Y, reset covers both drives. Home separately.</p>
+      <p v-if="resetConfigurationMissing" id="manual-reset-availability">Complete and enable at least one binding.</p>
+      <div class="detected-drivers" role="group" aria-label="Detected drivers">
+       <div v-for="axis in resetAxes" :key="axis" class="detected-driver">
+        <strong>{{ axis }}</strong>
+        <span>Detected drivers: {{ driverAssignment(axis) }}</span>
+        <button v-if="availableResetAxes.includes(axis)" type="button" :disabled="!detectedDrivers(axis)" @click="addResetBinding(axis)">Configure {{ axis }} reset</button>
+        <span v-else>Reset binding configured below</span>
+       </div>
+      </div>
+      <p class="reset-field-help" id="reset-field-help">Use the full path to a verified macro in <code>0:/macros/</code>. Verify the macro controls every listed driver before enabling reset.</p>
+      <section v-for="(binding, bindingIndex) in draft.driverReset.axes" :key="binding.axis" class="reset-binding" :aria-label="binding.axis + ' reset binding'">
+       <div class="reset-binding-line" aria-describedby="reset-field-help">
+        <label class="switch-label reset-axis-label">
+         <input v-model="binding.enabled" type="checkbox" role="switch" :aria-label="'Enable ' + binding.axis + ' binding'">
+         {{ binding.axis === 'Y' && resetDriverCount(binding) === 2 ? 'Y1 + Y2' : binding.axis }}
+        </label>
+        <div class="reset-target">Detected drivers <strong>{{ driverAssignment(binding.axis) }}</strong></div>
+        <label class="reset-macro">Reset macro
+         <input v-model.trim="binding.macro" type="text" spellcheck="false" placeholder="0:/macros/your-reset.g">
+        </label>
+        <button type="button" :aria-label="'Remove ' + binding.axis + ' binding'" @click="removeResetBinding(bindingIndex)">Remove</button>
+       </div>
+       <details v-if="needsExplicitResetFeedback || binding.feedback" class="reset-feedback-details">
+        <summary>{{ resetFeedbackLabel(binding) }} · Advanced</summary>
+        <p class="reset-field-help">Enter existing controller variable names without the global. prefix. State reports OK or FAULT, Fault records the alarm, and Rehome marks the axis for homing.</p>
+        <button v-if="needsExplicitResetFeedback && standardDriverFeedback(binding.axis, resetDriverCount(binding))" type="button" @click="useStandardResetFeedback(binding)">Use standard names</button>
+        <div class="reset-binding-line reset-feedback-line">
+        <label v-for="index in resetDriverCount(binding)" :key="'state-' + index">
+         {{ resetDriverCount(binding) > 1 ? binding.axis + index + ' state global' : 'State global' }}
+         <input :value="binding.feedback?.stateGlobals[index - 1] ?? ''" @input="updateResetFeedback(binding, 'stateGlobals', $event, index - 1)" type="text" spellcheck="false">
+        </label>
+        <label v-for="index in resetDriverCount(binding)" :key="'fault-' + index">
+         {{ resetDriverCount(binding) > 1 ? binding.axis + index + ' fault global' : 'Fault global' }}
+         <input :value="binding.feedback?.faultGlobals[index - 1] ?? ''" @input="updateResetFeedback(binding, 'faultGlobals', $event, index - 1)" type="text" spellcheck="false">
+        </label>
+        <label>Rehome global<input :value="binding.feedback?.rehomeGlobal ?? ''" @input="updateResetFeedback(binding, 'rehomeGlobal', $event)" type="text" spellcheck="false"></label>
+        </div>
+       </details>
+       <p v-else class="reset-field-help">{{ resetFeedbackLabel(binding) }}</p>
+       <p v-if="resetBindingIssues[bindingIndex]" class="reset-field-help">{{ resetBindingIssues[bindingIndex] }}</p>
+      </section>
+      <p v-if="draft.driverReset.axes.length" class="reset-field-help">Standard feedback needs matching controller macros. Change variable names in Advanced.</p>
+     </section>
+     <details class="settings-block advanced-driver-settings">
+      <summary>Advanced Configuration</summary>
+      <div class="advanced-area">
+       <section class="settings-block">
+        <h3>Reported driver events</h3>
+        <p class="source">Source: {{ sharedEventsSource }}</p>
+        <label v-if="sharedDriverEvents" class="switch-label"><input type="checkbox" :checked="sharedDriverEvents.enabled" disabled role="switch">Driver events · machine file (read only)</label>
+        <label v-else class="switch-label"><input v-model="draft.driverEvents.enabled" type="checkbox" :disabled="!draft.driverEvents.axes.length" role="switch">Show driver event globals</label>
+        <p>Reported OK is advisory. It does not confirm physical health, fresh feedback or position.</p>
+        <p v-if="!(sharedDriverEvents ?? draft.driverEvents).axes.length">No event mapping. A reviewed profile or controls patch can provide one.</p>
+        <div v-for="mapping in (sharedDriverEvents ?? draft.driverEvents).axes" :key="mapping.axis" class="mapping"><strong>{{ mapping.axis }}</strong><span>{{ mapping.stateGlobals.join(', ') }}</span></div>
+       </section>
+       <section class="settings-block">
+        <h3>Strict driver interlock <span class="tag">{{ profileError ? 'INVALID PROFILE' : strictDriverInterlock.enabled ? 'ENABLED' : 'DISABLED' }}</span></h3>
+        <p>Driver, latch, rehome and producer-validity mappings require reviewed profile import. Event display and strict interlocks are separate.</p>
+       </section>
+      </div>
+     </details>
     </template>
 
     <template v-if="section==='logs'">
@@ -163,6 +363,15 @@ function filterEvents(event: Event) { const el=event.target as HTMLInputElement;
 @media(max-width:1500px){.settings-layout{grid-template-columns:1fr;}.settings-nav{position:static;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;}.settings-nav button{min-height:52px;}.settings-content{padding-left:0;border-left:0;}.scope{display:none;}}
 @media(max-width:950px){.cnc-settings{padding:16px 12px 0;}.settings-nav{grid-template-columns:repeat(2,minmax(0,1fr));}.section-title{margin-bottom:20px;}.action-table-heading,.preset-heading{display:none;}.form-grid,.form-grid.three,.form-grid.four{grid-template-columns:repeat(2,minmax(0,1fr));}.preset-row{grid-template-columns:repeat(2,minmax(0,1fr));}.preset-row>input,.preset-row>button{grid-column:1/-1;}.numeric-row{grid-template-columns:80px repeat(3,minmax(90px,1fr));gap:10px;}.numeric-table{overflow-x:auto;}.block-heading,.feedback-field{flex-wrap:wrap;}.settings-footer{padding:12px;align-items:flex-start;font-size:14px;}.settings-footer>div{flex-wrap:wrap;gap:8px;}.settings-footer button{font-size:14px;padding:8px 12px;}.reset-row{grid-template-columns:1fr;}.mobile-only{display:block;font-size:13px;color:#bdc7cd;}}
 @media(max-width:550px){.form-grid,.form-grid.three,.form-grid.four{grid-template-columns:1fr;}.settings-footer{flex-direction:column;}.settings-footer>div{width:100%;}.settings-footer button{flex:1;}}
+.feedback-modes{border:0;padding:0;margin:0;min-width:0;}
+.feedback-modes legend,.advanced-driver-settings summary{font-size:21px;font-weight:600;}
+.feedback-mode{display:flex;align-items:center;gap:12px;min-height:48px;padding:3px 0;}
+.feedback-mode input[type=radio]{flex:none;width:22px;height:22px;margin:0;padding:0;accent-color:var(--teal);}
+.feedback-mode input[type=radio]:checked{opacity:1;}
+.feedback-mode small{display:block;font-size:16px;color:#bbc6cb;}
+.settings-block .feedback-mode-status{margin:10px 0 0;}
+.advanced-driver-settings summary{width:fit-content;cursor:pointer;padding:10px 0;}
+.advanced-driver-settings summary:focus-visible{outline:2px solid #00d3da;outline-offset:3px;}
 </style>
 
 <style scoped>
@@ -178,8 +387,63 @@ input[role=switch]::after{content:'';position:absolute;width:22px;height:22px;bo
 input[role=switch]:checked{background:#009fa6;}input[role=switch]:checked::after{left:23px;}
 @media(max-width:1500px){.settings-layout{grid-template-rows:auto minmax(0,1fr);}.settings-nav{max-height:200px;}}
 @media(max-width:550px){.settings-title h1{font-size:25px;}.settings-nav{max-height:135px;}.settings-footer{gap:8px;}}
+.feedback-modes{border:0;padding:0;margin:0;min-width:0;}
+.feedback-modes legend,.advanced-driver-settings summary{font-size:21px;font-weight:600;}
+.feedback-mode{display:flex;align-items:center;gap:12px;min-height:48px;padding:3px 0;}
+.feedback-mode input[type=radio]{flex:none;width:22px;height:22px;margin:0;padding:0;accent-color:var(--teal);}
+.feedback-mode input[type=radio]:checked{opacity:1;}
+.feedback-mode small{display:block;font-size:16px;color:#bbc6cb;}
+.settings-block .feedback-mode-status{margin:10px 0 0;}
+.advanced-driver-settings summary{width:fit-content;cursor:pointer;padding:10px 0;}
+.advanced-driver-settings summary:focus-visible{outline:2px solid #00d3da;outline-offset:3px;}
 </style>
 
 <style scoped>
 @container (max-width:760px){.action-table-heading,.preset-heading{display:none;}.preset-row{grid-template-columns:repeat(2,minmax(0,1fr));}.preset-row>input,.preset-row>button{grid-column:1/-1;}.form-grid.four{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.feedback-modes{border:0;padding:0;margin:0;min-width:0;}
+.feedback-modes legend,.advanced-driver-settings summary{font-size:21px;font-weight:600;}
+.feedback-mode{display:flex;align-items:center;gap:12px;min-height:48px;padding:3px 0;}
+.feedback-mode input[type=radio]{flex:none;width:22px;height:22px;margin:0;padding:0;accent-color:var(--teal);}
+.feedback-mode input[type=radio]:checked{opacity:1;}
+.feedback-mode small{display:block;font-size:16px;color:#bbc6cb;}
+.settings-block .feedback-mode-status{margin:10px 0 0;}
+.advanced-driver-settings summary{width:fit-content;cursor:pointer;padding:10px 0;}
+.advanced-driver-settings summary:focus-visible{outline:2px solid #00d3da;outline-offset:3px;}
+.reset-axis-buttons,.reset-binding-line{display:flex;flex-wrap:wrap;gap:8px;}
+.reset-axis-buttons{margin:8px 0;}
+.reset-binding{padding:10px 0;border-top:1px solid var(--line);}
+.reset-binding-line{align-items:flex-end;}
+.reset-binding-line label{font-size:14px;}
+.reset-binding-line label input{margin-top:3px;}
+.reset-axis-label{min-width:78px;}
+.reset-binding{container-type:inline-size;}
+.reset-binding-line:not(.reset-feedback-line){
+ display:grid;
+ grid-template-columns:116px minmax(110px,auto) minmax(0,1fr) 72px;
+}
+
+
+@container (max-width:720px){
+ .reset-binding-line:not(.reset-feedback-line){display:flex;}
+}
+.detected-drivers{display:grid;gap:4px;margin:8px 0;}
+.detected-driver{display:grid;grid-template-columns:2em minmax(0,1fr) minmax(0,auto);align-items:center;gap:8px;min-height:44px;}
+.reset-target{font-size:16px;overflow-wrap:anywhere;}
+.reset-target strong{display:block;}
+.reset-binding-line .reset-macro{flex:1 1 190px;}
+.reset-binding-line button{padding-inline:10px;font-size:14px;}
+.reset-feedback-line{margin-top:8px;}
+.reset-feedback-line label{flex:1 1 105px;}
+.settings-block .reset-field-help{margin:8px 0;font-size:16px;}
+.drivers-settings .section-title h2{font-size:30px;}
+.drivers-settings .settings-block h3,
+.drivers-settings .feedback-modes legend,
+.drivers-settings .advanced-driver-settings > summary{font-size:24px;}
+.drivers-settings .feedback-mode strong,
+.drivers-settings .reset-feedback-details > summary{font-size:20px;}
+.drivers-settings .section-title p,
+.drivers-settings .settings-block p,
+.drivers-settings .feedback-mode small{font-size:18px;}
+.drivers-settings .reset-binding-line label,
+.drivers-settings .reset-binding-line button{font-size:16px;}
 </style>
