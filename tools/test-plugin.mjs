@@ -40,6 +40,7 @@ function loadUrl(path, scope = '') {
   const source = (useRealSettings ? undefined : overrides.get(path)) ?? readFileSync(path, 'utf8');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const output = js.replace(/from\s+["']([^"']+)["']/g, (match, specifier) => {
+    if (specifier.endsWith('?raw')) return 'from ' + JSON.stringify(dataUrl('export default ' + JSON.stringify(readFileSync(resolve(dirname(path), specifier.slice(0, -4)), 'utf8'))));
     const dependency = specifier.startsWith('.') ? resolve(dirname(path), specifier + '.ts') : specifier;
     return 'from ' + JSON.stringify(loadUrl(dependency, scope));
   });
@@ -108,8 +109,8 @@ const { sourcePage } = await load('plugin/domain/viewerSource.ts');
 const { CNC_VIEWER_REFERENCE } = await load('plugin/domain/viewerReference.ts');
 
 test('source pagination preserves CRLF, Unicode and source line numbering with bounded rows', () => {
-  const text = '; Пример\r\nG21\r\n\r\nG1 X10\r\n';
-  assert.deepEqual(sourcePage(text, 0, 2), { page: 0, pages: 2, count: 4, rows: [{number:1,text:'; Пример'},{number:2,text:'G21'}] });
+  const text = '; ÐŸÑ€Ð¸Ð¼ÐµÑ€\r\nG21\r\n\r\nG1 X10\r\n';
+  assert.deepEqual(sourcePage(text, 0, 2), { page: 0, pages: 2, count: 4, rows: [{number:1,text:'; ÐŸÑ€Ð¸Ð¼ÐµÑ€'},{number:2,text:'G21'}] });
   assert.deepEqual(sourcePage(text, 99, 2).rows, [{number:3,text:''},{number:4,text:'G1 X10'}]);
   assert.equal(sourcePage('G21\rG90\rG1 X1', 0).count, 3);
   for (const [page,size] of [[-1,40],[NaN,40],[0,0],[0,101]]) assert.throws(() => sourcePage(text,page,size));
@@ -887,7 +888,7 @@ test('event fault/rehome blocks normal plugin actions; homing remains separate a
 const resetAdapter=await load('plugin/infrastructure/dwc/driverResetAdapter.ts');
 async function withResetTransport(run) {
   const old={fetch:globalThis.fetch,location:globalThis.location,connector:machine.connector,isSbcMode:machine.isSbcMode,cache:globalThis.__dwccncTest.cache.plugins.DWCCNC.machineProfile,reply:machine.reply};
-  const profile=profiles.cloneProfile(profiles.DEFAULT_CNC_PROFILE);profile.driverReset={enabled:true,axes:[resetBinding]};profile.driverEvents={enabled:true,axes:[resetMapping]};
+  const profile=profiles.cloneProfile(profiles.DEFAULT_CNC_PROFILE);profile.experimentalDriverRecovery=true;profile.driverReset={enabled:true,axes:[resetBinding]};profile.driverEvents={enabled:true,axes:[resetMapping]};
   globalThis.__dwccncTest.cache.plugins.DWCCNC.machineProfile=profile;machine.connector={hostname:'test.local'};machine.isSbcMode=true;machine.reply='';globalThis.location={host:'test.local',protocol:'http:'};machine.calls=[];
   try { await run(profile); } finally { Object.assign(globalThis,{fetch:old.fetch,location:old.location});machine.connector=old.connector;machine.isSbcMode=old.isSbcMode;machine.reply=old.reply;globalThis.__dwccncTest.cache.plugins.DWCCNC.machineProfile=old.cache; }
 }
@@ -1106,8 +1107,9 @@ test('independent clients keep legacy fault, admission and reset decisions acros
   const normal = { allowedStatuses: ['idle'], requiredHomedAxes: [], requiresJob: false };
   const currentEvents = { enabled: true, axes: [resetMapping] };
   const profile = profiles.cloneProfile(profiles.DEFAULT_CNC_PROFILE);
+  profile.experimentalDriverRecovery = true;
   profile.driverReset = { enabled: true, axes: [resetBinding] }; // beta57 shape
-  const clients = [new Map(), new Map([[preferenceKey, 'true']])];
+  const clients = [new Map([[preferenceKey, 'false']]), new Map([[preferenceKey, 'true']])];
   async function exercise(scope, storage, expectedDisplay) {
     const snapshot = resetModel();
     Object.assign(snapshot.global, { ys1: 'FAULT', ys2: 'OK', driverY1State: 'FAULT' });
@@ -1132,8 +1134,13 @@ test('independent clients keep legacy fault, admission and reset decisions acros
     const state = useCncMachineState();
     assert.equal(display.builtInDriverMonitoring.value, expectedDisplay);
     assert.deepEqual(state.driverEvents.value, [{ axis: 'Y', state: 'FAULT' }]);
-    assert.deepEqual(state.advisoryDriverEvents.value, []);
+    assert.deepEqual(state.advisoryDriverEvents.value, expectedDisplay ? state.driverEvents.value : []);
     assert.equal(policy.evaluateActionAvailability(true, normal, state.availabilitySnapshot.value).available, false);
+    display.setBuiltInDriverMonitoring(!expectedDisplay);
+    assert.deepEqual(state.advisoryDriverEvents.value, !expectedDisplay ? state.driverEvents.value : []);
+    assert.deepEqual(state.driverEvents.value, [{ axis: 'Y', state: 'FAULT' }]);
+    assert.equal(policy.evaluateActionAvailability(true, normal, state.availabilitySnapshot.value).available, false);
+    display.setBuiltInDriverMonitoring(expectedDisplay);
     client.isReconnecting = true;
     await shared.refreshSharedDriverEvents();
     assert.equal(state.connected.value, false);
@@ -1435,4 +1442,459 @@ test('machine utilities validate optional equipment and preserve old profiles', 
  assert.equal(u.telemetryNumber('0'),null);
  assert.equal(u.telemetryNumber(NaN),null);
  assert.equal(u.telemetryNumber(0),0);
+});
+
+
+test('reset spindle policy defaults to automatic, persists explicit operator mode and rejects invalid policies', () => {
+  const legacy = { enabled: true, axes: [resetBinding] };
+  assert.equal(profiles.normalizeProfile({ driverReset: legacy }).driverReset.spindleVerification, 'automatic');
+  const operator = profiles.normalizeProfile({ driverReset: { ...legacy, spindleVerification: 'operator' } });
+  assert.equal(profiles.normalizeProfile(JSON.parse(JSON.stringify(operator))).driverReset.spindleVerification, 'operator');
+  for (const invalid of [null, false, '', 'disabled', ['operator'], {}]) {
+    assert.throws(() => profiles.normalizeProfile({ driverReset: { ...legacy, spindleVerification: invalid } }), /spindleVerification/);
+    assert.throws(() => resetDomain.assertResetSafeState(resetModel(), invalid, true), /policy/);
+  }
+});
+
+test('automatic reset ignores only unconfigured spindle slots and retains unknown-data rejection', () => {
+  const model = resetModel();
+  model.spindles.push({ state: 'unconfigured', current: null });
+  assert.doesNotThrow(() => resetDomain.assertResetAdmission(model, resetBinding, resetMapping));
+  for (const slots of [[], [null], [{ state: 'unconfigured', current: null }], [{ state: 'stopped', current: null }], [{ current: 0 }]]) {
+    model.spindles = slots;
+    assert.throws(() => resetDomain.assertResetSafeState(model), /spindle outputs/);
+  }
+});
+
+test('operator reset accepts absent telemetry only with fresh explicit confirmation and rejects known rotation', () => {
+  const model = resetModel();
+  delete model.spindles;
+  for (const key of ['vfdConnected', 'vfdRunning', 'vfdActualRpm']) delete model.global[key];
+  for (const confirmation of [undefined, false, 1, 'true']) {
+    assert.throws(() => resetDomain.assertResetAdmission(model, resetBinding, resetMapping, 'operator', confirmation), /Confirm/);
+  }
+  assert.doesNotThrow(() => resetDomain.assertResetAdmission(model, resetBinding, resetMapping, 'operator', true));
+  for (const mutate of [m => m.spindles = [{ state: 'forward', current: null }], m => m.spindles = [{ state: 'reverse', current: 0 }],
+    m => m.spindles = [{ state: 'stopped', current: 10 }], m => m.global.vfdRunning = true,
+    m => m.global.vfdActualRpm = 100, m => m.global.vfdActualRpm = -100]) {
+    const rotating = structuredClone(model); mutate(rotating);
+    assert.throws(() => resetDomain.assertResetAdmission(rotating, resetBinding, resetMapping, 'operator', true), /rotation/);
+  }
+  model.state.status = 'processing';
+  assert.throws(() => resetDomain.assertResetAdmission(model, resetBinding, resetMapping, 'operator', true), /idle/);
+});
+
+test('operator reset dispatch requires confirmation on every attempt and still verifies correlated outcome', async () => {
+  await withResetTransport(async profile => {
+    profile.driverReset.spindleVerification = 'operator';
+    let outcome = true;
+    globalThis.fetch = async () => ({ ok: true, json: async () => {
+      const model = resetModel(); delete model.spindles;
+      for (const key of ['vfdConnected', 'vfdRunning', 'vfdActualRpm']) delete model.global[key];
+      if (machine.calls.length) {
+        model.boards[0].drivers[1].status = 0;
+        Object.assign(model.global, { yf1: false, yh: true, cncResetAxis: 'Y', cncResetOutcome: outcome ? 'success' : 'failed',
+          cncResetOperation: Number(machine.calls.at(-1)[0].match(/ R(\d+)$/)[1]) });
+        model.state.upTime = 101;
+      }
+      return model;
+    }});
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /Confirm/);
+    assert.equal(machine.calls.length, 0);
+    assert.match(await resetAdapter.requestDriverReset('Y', true), /reset readback clear/);
+    assert.equal(machine.calls.length, 1);
+    assert.match(machine.calls[0][0], / S1 R\d+$/);
+    machine.calls = [];
+    await assert.rejects(resetAdapter.requestDriverReset('Y'), /Confirm/);
+    assert.equal(machine.calls.length, 0);
+    outcome = false;
+    await assert.rejects(resetAdapter.requestDriverReset('Y', true), /Reset not verified/);
+    assert.equal(machine.calls.length, 1);
+  });
+});
+
+test('operator policy cannot bypass fresh alarm, assignment, mapping, idle or known-rotation checks before M98', async () => {
+  for (const mutate of [m => m.state.status = 'processing', m => m.boards[0].drivers[1].status = 0,
+    m => m.boards[0].drivers[2].status = null, m => m.move.axes[1].drivers = ['0.0', '0.2'],
+    m => delete m.global.yh, m => m.global.vfdRunning = true]) {
+    await withResetTransport(async profile => {
+      profile.driverReset.spindleVerification = 'operator';
+      globalThis.fetch = async () => { const model = resetModel(); mutate(model); return { ok: true, json: async () => model }; };
+      await assert.rejects(resetAdapter.requestDriverReset('Y', true));
+      assert.equal(machine.calls.length, 0);
+    });
+  }
+});
+
+test('reset policy changes during fresh snapshot acquisition reject before dispatch', async () => {
+  await withResetTransport(async profile => {
+    profile.driverReset.spindleVerification = 'operator';
+    globalThis.fetch = async () => {
+      const model = resetModel(); profile.driverReset.spindleVerification = 'automatic';
+      return { ok: true, json: async () => model };
+    };
+    await assert.rejects(resetAdapter.requestDriverReset('Y', true), /configuration changed/);
+    assert.equal(machine.calls.length, 0);
+  });
+});
+
+
+test('reset macro parameters retain legacy automatic syntax and convey only explicit operator policy', () => {
+  const binding = { ...resetBinding, macro: '0:/macros/mock-reset-y.g' };
+  assert.equal(resetDomain.driverResetCode(binding, 123), 'M98 P"0:/macros/mock-reset-y.g" R123');
+  assert.equal(resetDomain.driverResetCode(binding, 123, 'operator'), 'M98 P"0:/macros/mock-reset-y.g" S1 R123');
+  assert.throws(() => resetDomain.driverResetCode(binding, 123, 'disabled'), /policy/);
+});
+
+
+const emergencyDomain = await load('plugin/domain/driverEmergency.ts');
+const controllerRecovery = await load('plugin/infrastructure/dwc/controllerRecoveryAdapter.ts');
+const activity = await load('plugin/composables/recoveryActivity.ts');
+function emergencyFixture(status = 'halted', uptime = 100) {
+  return { state: {status, upTime: uptime}, move: {axes: [
+    {letter:'A',drivers:['0.4']},{letter:'Y',drivers:['0.1','0.2']},
+    {letter:'X',drivers:['0.0']},{letter:'Z',drivers:['0.3']}]},
+    boards:[{canAddress:null,drivers:Array.from({length:5},()=>({status:0}))}],
+    global:{mdFaultPolicyVersion:2,mdFaultResponse:'emergency',mdFaultStopEnabled:true} };
+}
+test('controller fault evidence identifies every axis and paired Y by letter, without inventing partner alarms', () => {
+  for (const [driver, label] of [[0,'X'],[1,'Y1'],[2,'Y2'],[3,'Z'],[4,'A']]) {
+    const model=emergencyFixture(); model.boards[0].drivers[driver].status=512;
+    assert.deepEqual(emergencyDomain.faultEvidence(model).map(item=>item.label),[label]);
+    Object.assign(model.global,{mdFaultValid:true,mdFaultBoard:0,mdFaultDriver:driver,mdFaultCount:3});
+    model.boards[0].drivers[driver].status=undefined;
+    const event=emergencyDomain.faultEvidence(model);
+    assert.equal(event[0].source,'controller-event'); assert.equal(event[0].sequence,3);
+    assert.equal(emergencyDomain.mergeFaultEvidence(event,[])[0].label,label);
+  }
+  for (const value of [undefined,null,NaN,1]) {
+    const model=emergencyFixture(); model.boards[0].drivers[0].status=value;
+    assert.deepEqual(emergencyDomain.faultEvidence(model),[]);
+  }
+});
+test('shared controller policy defaults enabled, requires actual boolean/version and a top-level startup call', () => {
+  const d=emergencyDomain;
+  assert.equal(d.policyCode(true),readFileSync(resolve(root,'plugin/controller/milldeck-driver-policy.g'),'utf8').replace(/\r\n/g,'\n'));
+  assert.equal(d.policyEnabled({global:{mdFaultStopEnabled:'false',mdFaultPolicyVersion:1}}),null);
+  assert.equal(d.policyEnabled(emergencyFixture()),true);
+  assert.equal(d.startupLoadsPolicy('M98 P"0:/sys/milldeck-driver-policy.g" ; startup'),true);
+  for (const text of ['; M98 P"0:/sys/milldeck-driver-policy.g"','if false\n  M98 P"0:/sys/milldeck-driver-policy.g"','M98 P"0:/sys/other.g"']) assert.equal(d.startupLoadsPolicy(text),false);
+});
+test('controller restart requires explicit confirmation and fresh HALTED; lower uptime and IDLE verify only restart', () => {
+  const d=emergencyDomain,before=emergencyFixture();
+  d.assertRecoveryAdmission(before,true);
+  for (const model of [emergencyFixture('idle'),{state:{status:'halted'}},emergencyFixture('processing')]) assert.throws(()=>d.assertRecoveryAdmission(model,true));
+  assert.throws(()=>d.assertRecoveryAdmission(before,false));
+  d.assertRestartOutcome(before,emergencyFixture('idle',1));
+  for (const after of [emergencyFixture('idle',100),emergencyFixture('idle',101),emergencyFixture('halted',1),{state:{status:'idle'}}]) assert.throws(()=>d.assertRestartOutcome(before,after));
+  const after=emergencyFixture('idle',1);after.boards[0].drivers[2].status=512;
+  assert.throws(()=>d.assertRestartOutcome(before,after),/fault remains/);
+});
+async function withEmergencyTransport(run) {
+  const keys=['fetch','location']; const globals=Object.fromEntries(keys.map(key=>[key,globalThis[key]]));
+  const saved={...machine};
+  Object.assign(machine,{connector:{hostname:'test.local'},isSbcMode:true,isConnected:true,isConnecting:false,isReconnecting:false,isDisconnecting:false,model:emergencyFixture(),calls:[],reply:''});
+  globalThis.location={host:'test.local',protocol:'http:'};
+  globalThis.fetch=async()=>({ok:true,json:async()=>emergencyFixture(machine.calls.length?'idle':'halted',machine.calls.length?1:100)});
+  try {await run();}finally {Object.assign(globalThis,globals);Object.assign(machine,saved);activity.controllerRecoveryInProgress.value=false;activity.resetInProgress.value=false;}
+}
+test('controller recovery dispatches exactly M999 once, never Home, Resume, spindle or individual reset',async()=>{
+  await withEmergencyTransport(async()=>{
+    assert.match(await controllerRecovery.recoverController(true),/HOME \/ SQUARE REQUIRED/);
+    assert.deepEqual(machine.calls.map(call=>call[0]),['M999']);
+    assert.equal(activity.controllerRecoveryInProgress.value,false);
+  });
+});
+test('controller recovery rejects confirmation, session, origin, state and concurrent-operation failures before dispatch',async()=>{
+  for (const fail of ['confirmation','state','session','origin','reset','recovery','cached-state']) await withEmergencyTransport(async()=>{
+    if(fail==='state') globalThis.fetch=async()=>({ok:true,json:async()=>emergencyFixture('processing')});
+    if(fail==='session') globalThis.fetch=async()=>{machine.connector={hostname:'test.local'};return {ok:true,json:async()=>emergencyFixture()};};
+    if(fail==='origin') machine.connector={hostname:'other.invalid'};
+    if(fail==='reset') activity.resetInProgress.value=true;
+    if(fail==='recovery') activity.controllerRecoveryInProgress.value=true;
+    if(fail==='cached-state') machine.model.state.status='processing';
+    await assert.rejects(controllerRecovery.recoverController(fail!=='confirmation'));
+    assert.equal(machine.calls.length,0);
+  });
+});
+test('explicit restart error never triggers retry and leaves recovery gate released',async()=>{
+  await withEmergencyTransport(async()=>{
+    machine.reply='Error: restart rejected';
+    await assert.rejects(controllerRecovery.recoverController(true),/restart rejected/);
+    assert.equal(machine.calls.length,1);assert.equal(activity.controllerRecoveryInProgress.value,false);
+  });
+});
+test('controller setup stays unverified when any installed companion, startup or runtime input differs',async()=>{
+  for (const fail of ['none','handler','policy','startup','runtime']) await withEmergencyTransport(async()=>{
+    globalThis.fetch=async()=>({ok:true,json:async()=>{const model=emergencyFixture('idle');if(fail==='runtime') model.global.mdFaultStopEnabled='true';return model;}});
+    machine.download=async({filename})=>filename.endsWith('config.g')?(fail==='startup'?'; missing':'M98 P"0:/sys/milldeck-driver-policy.g"'):
+      filename===emergencyDomain.HANDLER_PATH?(fail==='handler'?'; modified':readFileSync(resolve(root,'plugin/controller/driver-error.g'),'utf8')):
+      (fail==='policy'?'; modified':emergencyDomain.policyCode(true));
+    await controllerRecovery.refreshEmergencyPolicy();
+    assert.equal(controllerRecovery.emergencyPolicy.value.verified,fail==='none');
+    assert.equal(machine.calls.length,0);
+  });
+});
+test('experimental recovery defaults off, preserves existing bindings and rejects opt-out during snapshot read',async()=>{
+  assert.equal(profiles.normalizeProfile({}).experimentalDriverRecovery,false);
+  await withResetTransport(async profile=>{
+    profile.experimentalDriverRecovery=false;
+    await assert.rejects(resetAdapter.requestDriverReset('Y',true),/Experimental/);
+    assert.equal(profile.driverReset.axes.length,1);assert.equal(machine.calls.length,0);
+    profile.experimentalDriverRecovery=true;
+    globalThis.fetch=async()=>{profile.experimentalDriverRecovery=false;return {ok:true,json:async()=>resetModel()};};
+    await assert.rejects(resetAdapter.requestDriverReset('Y',true),/configuration changed/);assert.equal(machine.calls.length,0);
+  });
+});
+
+
+test('shared policy application writes and reads exact file, sends only explicit policy macro and verifies runtime',async()=>{
+  await withEmergencyTransport(async()=>{
+    let enabled=true,saved=emergencyDomain.policyCode(true);
+    globalThis.fetch=async()=>({ok:true,json:async()=>{const model=emergencyFixture('idle');model.global.mdFaultStopEnabled=enabled;model.global.mdFaultResponse=enabled?'emergency':'experimental';return model;}});
+    machine.download=async({filename})=>filename.endsWith('config.g')?'M98 P"0:/sys/milldeck-driver-policy.g"':filename===emergencyDomain.HANDLER_PATH?readFileSync(resolve(root,'plugin/controller/driver-error.g'),'utf8'):saved;
+    machine.upload=async({filename,content})=>{assert.equal(filename,emergencyDomain.POLICY_PATH);saved=await content.text();};
+    machine.sendCode=async(code)=>{machine.calls.push([code]);enabled=false;return '';};
+    await controllerRecovery.saveEmergencyPolicy(false,true);
+    assert.deepEqual(machine.calls.map(call=>call[0]),['M98 P"0:/sys/milldeck-driver-policy.g"']);
+    assert.equal(saved,emergencyDomain.policyCode(false));assert.equal(controllerRecovery.emergencyPolicy.value.enabled,false);
+  });
+});
+test('policy application rejects unconfirmed, unverified, non-IDLE and corrupt readback without dispatch',async()=>{
+  for (const fail of ['confirmation','handler','state','readback']) await withEmergencyTransport(async()=>{
+    let written=false;
+    globalThis.fetch=async()=>({ok:true,json:async()=>emergencyFixture(fail==='state'?'processing':'idle')});
+    machine.download=async({filename})=>filename.endsWith('config.g')?'M98 P"0:/sys/milldeck-driver-policy.g"':filename===emergencyDomain.HANDLER_PATH?(fail==='handler'?'bad':readFileSync(resolve(root,'plugin/controller/driver-error.g'),'utf8')):(written?'corrupt':emergencyDomain.policyCode(true));
+    machine.upload=async()=>{written=true;};
+    await assert.rejects(controllerRecovery.saveEmergencyPolicy(false,fail!=='confirmation'));
+    assert.equal(machine.calls.length,0);assert.equal(written,fail==='readback');
+  });
+});
+
+
+test('driver display defaults on for a new browser and preserves saved off', async()=>{
+ const old=globalThis.localStorage;
+ try{for(const [i,value,expected] of [[0,null,true],[1,'false',false],[2,'true',true]]){
+ globalThis.localStorage={getItem:key=>key==='dwccnc.builtInDriverMonitoring.v1'?value:null,setItem(){}};
+ const display=await load('plugin/composables/useStatusDisplay.ts','display-default-'+i);
+ assert.equal(display.builtInDriverMonitoring.value,expected);
+ }}finally{globalThis.localStorage=old;}
+});
+const setupDomain=await load('plugin/domain/controllerSetup.ts');
+const setupAdapter=await load('plugin/infrastructure/dwc/controllerSetupAdapter.ts');
+const managedHandler=readFileSync(resolve(root,'plugin/controller/driver-error.g'),'utf8');
+test('setup paths reject traversal, injection and reserved policy files',()=>{
+ for(const path of ['0:/sys/../config.g','0:/sys/a.g\nM112','0:/macros/x.g" R1','http://host/x.g','0:/sys/config.g','0:/sys/driver-error.g','0:/sys/DAEMON.g','0:/sys/homeY.g','0:/sys/bed.g','0:/sys/pause.g','0:/sys/trigger0.g'])assert.throws(()=>setupDomain.validatePolicyPath(path));
+ const path='0:/macros/My Machine/fault-policy.g', startup='; original\r\n';
+ const plan=setupDomain.makeSetupPlan({handler:'; custom',policy:emergencyDomain.policyCode(false),startup},managedHandler,path);
+ assert.equal(plan.replacesCustom,true);assert.equal(plan.files.at(-1).path,emergencyDomain.HANDLER_PATH);
+ assert(plan.files.find(file=>file.path==='0:/sys/config.g').after.startsWith(startup));
+ assert(!plan.files.some(file=>file.path===path));
+});
+async function withSetupTransport(run){await withEmergencyTransport(async()=>{
+ machine.model=emergencyFixture('idle');globalThis.fetch=async()=>({ok:true,json:async()=>structuredClone(machine.model)});
+ const fs=new Map([[emergencyDomain.HANDLER_PATH,'; existing custom handler\n'],['0:/sys/config.g','; synthetic startup\n']]),writes=[];
+ machine.download=async({filename})=>{if(!fs.has(filename))throw new Error('File '+filename+' not found');return fs.get(filename);};
+ machine.upload=async({filename,content})=>{writes.push(filename);fs.set(filename,await content.text());};
+ machine.sendCode=async(code)=>{machine.calls.push([code]);const policy=fs.get(code.match(/P"([^"]+)"/)[1]);machine.model.global.mdFaultStopEnabled=!policy.includes('= false');machine.model.global.mdFaultResponse=emergencyDomain.policyFileResponse(policy);machine.model.global.mdFaultPolicyVersion=2;return '';};
+ await run({fs,writes});
+});}
+
+test('custom setup checks arbitrary macro without managed files or any writes or commands',async()=>{
+ await withSetupTransport(async({fs,writes})=>{
+ const path='0:/macros/My Machine/fault.g';fs.set(path,'M112\n');
+ assert.match(await setupAdapter.inspectCustomSetup(path),/linkage not established/);
+ fs.set(emergencyDomain.HANDLER_PATH,'M98 P"'+path+'" B{param.B} D{param.D} P{param.P}\n');
+ assert.match(await setupAdapter.inspectCustomSetup(path),/execution is not proven/);
+ assert.deepEqual(writes,[]);assert.deepEqual(machine.calls,[]);
+ });
+});
+test('managed install backs up original files before connecting handler and never sends G-code',async()=>{
+ await withSetupTransport(async({fs,writes})=>{
+ const original=new Map(fs),path='0:/macros/fault-policy.g';let plan=await setupAdapter.inspectManagedSetup(path);
+ await assert.rejects(setupAdapter.installManagedSetup(plan,true,false),/custom handler/);assert.deepEqual(writes,[]);
+ plan=await setupAdapter.inspectManagedSetup(path);const backups=await setupAdapter.installManagedSetup(plan,true,true);
+ assert.equal(backups.length,2);assert.deepEqual(writes.slice(0,2),backups);
+ for(const content of original.values())assert(backups.some(path=>fs.get(path)===content));
+ assert.equal(writes.at(-1),emergencyDomain.HANDLER_PATH);assert.equal(fs.get(path),emergencyDomain.policyCode(true));
+ assert.equal(fs.get(emergencyDomain.HANDLER_PATH),managedHandler);assert(fs.get('0:/sys/config.g').startsWith(original.get('0:/sys/config.g')));
+ assert.deepEqual(machine.calls,[]);await assert.rejects(setupAdapter.installManagedSetup(plan,true,true),/Plan missing/);
+ });
+});
+test('installer rejects unconfirmed, changed plan/files/session, restart and non-IDLE before writes',async()=>{
+ for(const fail of ['confirmation','plan','files','session','restart','state'])await withSetupTransport(async({fs,writes})=>{
+ const plan=await setupAdapter.inspectManagedSetup();
+ if(fail==='plan')plan.files[0].after+='\nM112';if(fail==='files')fs.set('0:/sys/config.g','; concurrent edit');
+ if(fail==='session')machine.connector={hostname:'test.local'};if(fail==='restart')machine.model.state.upTime=1;
+ if(fail==='state')machine.model.state.status='processing';
+ await assert.rejects(setupAdapter.installManagedSetup(plan,fail!=='confirmation',true));
+ assert.deepEqual(writes,[]);assert.deepEqual(machine.calls,[]);
+ });
+});
+test('backup failure preserves active files; partial installation never auto-activates',async()=>{
+ for(const fail of ['backup','partial'])await withSetupTransport(async({fs,writes})=>{
+ const original=new Map(fs),plan=await setupAdapter.inspectManagedSetup();
+ machine.upload=async({filename,content})=>{writes.push(filename);if(fail==='backup'&&filename.includes('milldeck-backup-'))throw Error('synthetic backup failure');fs.set(filename,fail==='partial'&&filename===emergencyDomain.POLICY_PATH?'corrupt':await content.text());};
+ await assert.rejects(setupAdapter.installManagedSetup(plan,true,true),fail==='backup'?/backup failure/:/Installation incomplete/);
+ for(const [path,content]of original)assert.equal(fs.get(path),content);
+ assert.deepEqual(machine.calls,[]);assert.equal(activity.controllerRecoveryInProgress.value,false);
+ });
+});
+test('access failures are never treated as missing files safe to replace',async()=>{
+ await withSetupTransport(async({writes})=>{machine.download=async()=>{throw Error('Access denied');};
+ await assert.rejects(setupAdapter.inspectManagedSetup(),/Access denied/);assert.deepEqual(writes,[]);});
+});
+test('managed activation is separate and sends exactly the chosen policy M98 after checks',async()=>{
+ await withSetupTransport(async()=>{
+ const path='0:/macros/fault-policy.g',plan=await setupAdapter.inspectManagedSetup(path);
+ await setupAdapter.installManagedSetup(plan,true,true);
+ await assert.rejects(setupAdapter.activateManagedSetup(path,false),/confirmation/);assert.deepEqual(machine.calls,[]);
+ await setupAdapter.activateManagedSetup(path,true);
+ assert.deepEqual(machine.calls.map(call=>call[0]),['M98 P"'+path+'"']);assert.equal(controllerRecovery.emergencyPolicy.value.verified,true);
+ });
+});
+test('activation rejects wrong handler, missing startup and non-IDLE before any commands',async()=>{
+ for(const fail of ['handler','startup','state'])await withSetupTransport(async({fs})=>{
+ fs.set(emergencyDomain.HANDLER_PATH,managedHandler);fs.set(emergencyDomain.POLICY_PATH,emergencyDomain.policyCode(true));
+ fs.set('0:/sys/config.g','M98 P"'+emergencyDomain.POLICY_PATH+'"\n');
+ if(fail==='handler')fs.set(emergencyDomain.HANDLER_PATH,'; unrelated');if(fail==='startup')fs.set('0:/sys/config.g','; no startup');if(fail==='state')machine.model.state.status='processing';
+ await assert.rejects(setupAdapter.activateManagedSetup(emergencyDomain.POLICY_PATH,true));assert.deepEqual(machine.calls,[]);
+ });
+});
+
+test('managed setup never overwrites an existing unrelated macro selected as policy',async()=>{
+ await withSetupTransport(async({fs,writes})=>{
+  const path='0:/macros/user-recovery.g',code='M98 P"0:/macros/reviewed-operation.g"\n';fs.set(path,code);
+  await assert.rejects(setupAdapter.inspectManagedSetup(path),/not a MillDeck policy/);
+  assert.equal(fs.get(path),code);assert.deepEqual(writes,[]);assert.deepEqual(machine.calls,[]);
+ });
+});
+
+test('protocol v2 separates monitor and experimental and never migrates v1 OFF to monitor',()=>{
+ for(const mode of ['monitor','emergency','experimental']){
+  const m=emergencyFixture();m.global.mdFaultResponse=mode;m.global.mdFaultStopEnabled=mode==='emergency';
+  assert.equal(emergencyDomain.policyResponse(m),mode);assert.equal(emergencyDomain.policyFileResponse(emergencyDomain.policyCode(mode)),mode);
+  assert.equal(emergencyDomain.manualRecoveryPermitted(m),mode==='experimental');
+  m.global.mdFaultStopEnabled=!m.global.mdFaultStopEnabled;assert.equal(emergencyDomain.policyResponse(m),null);assert.equal(emergencyDomain.manualRecoveryPermitted(m),false);
+ }
+ assert.equal(emergencyDomain.policyFileResponse(emergencyDomain.legacyPolicyCode(false)),'experimental');
+ assert.equal(emergencyDomain.policyFileResponse(emergencyDomain.legacyPolicyCode(true)),'emergency');
+ const migrated=setupDomain.makeSetupPlan({handler:managedHandler,policy:emergencyDomain.legacyPolicyCode(false),startup:'M98 P"'+emergencyDomain.POLICY_PATH+'"\n'},managedHandler);
+ assert.equal(migrated.files.find(f=>f.path===emergencyDomain.POLICY_PATH).after,emergencyDomain.policyCode('experimental'));
+});
+test('explicit response changes send only policy M98 and verify all three distinct responses',async()=>{
+ for(const mode of ['monitor','experimental','emergency'])await withSetupTransport(async({fs})=>{
+  fs.set(emergencyDomain.HANDLER_PATH,managedHandler);fs.set(emergencyDomain.POLICY_PATH,emergencyDomain.policyCode('emergency'));fs.set('0:/sys/config.g','M98 P"'+emergencyDomain.POLICY_PATH+'"\n');
+  await controllerRecovery.saveFaultResponse(mode,true);
+  assert.equal(controllerRecovery.emergencyPolicy.value.response,mode);
+  assert.deepEqual(machine.calls.map(c=>c[0]),['M98 P"'+emergencyDomain.POLICY_PATH+'"']);
+ });
+});
+test('v2 non-experimental policies reject manual reset before M98 despite valid profile bindings',async()=>{
+ for(const mode of ['monitor','emergency','invalid'])await withResetTransport(async()=>{
+  globalThis.fetch=async()=>{const m=resetModel();Object.assign(m.global,{mdFaultPolicyVersion:2,mdFaultResponse:mode,mdFaultStopEnabled:mode==='emergency'});return {ok:true,json:async()=>m};};
+  await assert.rejects(resetAdapter.requestDriverReset('Y',true),/Experimental recovery mode/);assert.equal(machine.calls.length,0);
+ });
+});
+
+test('v2 Experimental retains validated paired-Y reset and correlated post-reset readback',async()=>{
+ await withResetTransport(async()=>{
+  let reads=0;
+  globalThis.fetch=async()=>({ok:true,json:async()=>{
+   const m=resetModel();Object.assign(m.global,{mdFaultPolicyVersion:2,mdFaultResponse:'experimental',mdFaultStopEnabled:false});
+   if(reads++>0){const token=Number(machine.calls.at(-1)[0].match(/ R(\d+)$/)[1]);m.boards[0].drivers[1].status=0;Object.assign(m.global,{yf1:false,yh:true,cncResetOperation:token,cncResetAxis:'Y',cncResetOutcome:'success'});m.state.upTime=101;}return m;
+  }});
+  assert.match(await resetAdapter.requestDriverReset('Y',true),/Home \/ square Y/);assert.equal(machine.calls.length,1);assert.match(machine.calls[0][0],/^M98 /);
+ });
+});
+
+
+test('Off restoration backs up current handler, preserves other files and sends no commands',async()=>{
+ await withSetupTransport(async({fs,writes})=>{
+  const path='0:/sys/previous-handler.g',previous='; operator reviewed previous handler\nM25\n';fs.set(path,previous);fs.set(emergencyDomain.HANDLER_PATH,managedHandler);
+  const startup=fs.get('0:/sys/config.g');const plan=await setupAdapter.inspectHandlerRestore(path);
+  const backup=await setupAdapter.restorePreviousHandler(plan,true);
+  assert.equal(fs.get(backup),managedHandler);assert.equal(fs.get(emergencyDomain.HANDLER_PATH),previous);
+  assert.deepEqual(writes,[backup,emergencyDomain.HANDLER_PATH]);assert.equal(fs.get('0:/sys/config.g'),startup);assert.deepEqual(machine.calls,[]);
+  await assert.rejects(setupAdapter.restorePreviousHandler(plan,true),/plan missing/);
+ });
+});
+test('Off restoration rejects missing consent, changed files/plan/session and non-IDLE without writes',async()=>{
+ for(const fail of ['confirmation','plan','files','session','restart','state'])await withSetupTransport(async({fs,writes})=>{
+  const path='0:/sys/previous-handler.g';fs.set(path,'; previous\nM25\n');const plan=await setupAdapter.inspectHandlerRestore(path);
+  if(fail==='plan')plan.previous+='M112\n';if(fail==='files')fs.set(path,'; changed');
+  if(fail==='session')machine.connector={hostname:'other.local'};if(fail==='restart')machine.model.state.upTime=1;if(fail==='state')machine.model.state.status='processing';
+  await assert.rejects(setupAdapter.restorePreviousHandler(plan,fail!=='confirmation'));assert.deepEqual(writes,[]);assert.deepEqual(machine.calls,[]);
+ });
+});
+test('Off restoration refuses current/MillDeck or missing backup and preserves active handler on backup failure',async()=>{
+ await withSetupTransport(async({fs,writes})=>{
+  const path='0:/sys/previous-handler.g';await assert.rejects(setupAdapter.inspectHandlerRestore(emergencyDomain.HANDLER_PATH));await assert.rejects(setupAdapter.inspectHandlerRestore(path));
+  fs.set(path,managedHandler);await assert.rejects(setupAdapter.inspectHandlerRestore(path));fs.set(path,'; previous\nM25\n');const original=fs.get(emergencyDomain.HANDLER_PATH),plan=await setupAdapter.inspectHandlerRestore(path);
+  machine.upload=async()=>{throw Error('backup failure');};await assert.rejects(setupAdapter.restorePreviousHandler(plan,true),/backup failure/);
+  assert.equal(fs.get(emergencyDomain.HANDLER_PATH),original);assert.deepEqual(writes,[]);assert.deepEqual(machine.calls,[]);
+ });
+});
+
+
+const temperatureAdapter=await load('plugin/infrastructure/dwc/temperatureAdapter.ts');
+async function withTemperatureTransport(run){
+ const saved={connector:machine.connector,model:machine.model,isSbcMode:machine.isSbcMode};
+ const sensor=(name,state,lastReading)=>({name,state,lastReading,update(patch){assert.deepEqual(Object.keys(patch),['state']);Object.assign(this,patch);}});
+ try{machine.model={sensors:{analog:[sensor('MCU','ok',38),sensor('PSU','notReady',31)]}};machine.isSbcMode=true;machine.connector={request:async()=>({sensors:{analog:[{name:'MCU',state:'ok'},{name:'PSU',state:'ok',lastReading:29}]}})};await run();}
+ finally{Object.assign(machine,saved);}
+}
+test('temperature refresh repairs stale startup state only for selected sensors and preserves streamed readings',async()=>{
+ await withTemperatureTransport(async()=>{const calls=[];const request=machine.connector.request;machine.connector.request=async(...args)=>{calls.push(args);return request();};
+ const retry=await temperatureAdapter.refreshTemperatureStates([1,1],new AbortController().signal);
+ assert.equal(retry,false);assert.equal(machine.model.sensors.analog[1].state,'ok');assert.equal(machine.model.sensors.analog[1].lastReading,31);assert.equal(machine.model.sensors.analog[0].lastReading,38);assert.equal(calls.length,1);assert.equal(calls[0][0],'GET');assert.equal(calls[0][1],'machine/status');assert.equal(calls[0][9],0);
+ });
+});
+test('temperature refresh preserves real faults and requests bounded startup retry only for notReady',async()=>{
+ for(const state of ['notReady','openCircuit','shortCircuit','ok'])await withTemperatureTransport(async()=>{machine.connector.request=async()=>({sensors:{analog:[null,{name:'PSU',state}]}});assert.equal(await temperatureAdapter.refreshTemperatureStates([1],new AbortController().signal),state==='notReady');assert.equal(machine.model.sensors.analog[1].state,state);});
+});
+test('temperature refresh rejects old session, cancelled response, changed identity and newer stream state',async()=>{
+ for(const fail of ['connection','cancel','identity','stream'])await withTemperatureTransport(async()=>{
+  const controller=new AbortController(),original=machine.model.sensors.analog[1];
+  machine.connector.request=async()=>{if(fail==='connection')machine.connector={};if(fail==='cancel')controller.abort();if(fail==='identity')original.name='Other';if(fail==='stream')original.state='openCircuit';return {sensors:{analog:[null,{name:'PSU',state:'ok'}]}};};
+  await temperatureAdapter.refreshTemperatureStates([1],controller.signal);assert.equal(original.state,fail==='stream'?'openCircuit':'notReady');
+ });
+});
+test('temperature refresh uses standalone analog query, skips empty selection and rejects missing payload',async()=>{
+ await withTemperatureTransport(async()=>{let calls=0;machine.isSbcMode=false;machine.connector.request=async(method,path,params)=>{calls++;assert.equal(method,'GET');assert.equal(path,'rr_model');assert.deepEqual(params,{key:'sensors.analog',flags:'d99'});return {result:[null,{name:'PSU',state:'ok'}]};};
+ await temperatureAdapter.refreshTemperatureStates([],new AbortController().signal);assert.equal(calls,0);await temperatureAdapter.refreshTemperatureStates([1],new AbortController().signal);assert.equal(calls,1);
+ machine.connector.request=async()=>({});await assert.rejects(temperatureAdapter.refreshTemperatureStates([1],new AbortController().signal),/no analog/);
+ });
+});
+
+test('Machine temperature lifecycle refreshes on entry/reconnect, retries at most twice and cancels on exit',async()=>{
+ const page=readFileSync(resolve(root,'plugin/components/MachineUtilitiesPage.vue'),'utf8');
+ const block=page.slice(page.indexOf('let temperatureRequest:'),page.indexOf('const eventDialog ='));
+ const js=ts.transpileModule(block,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const m=vue.reactive({connector:{},isConnecting:false,isReconnecting:false,isDisconnecting:false,model:{sensors:{analog:[{name:'PSU'}]}}}),state={connected:vue.ref(true)},settings={value:{temperatures:[{source:'analog',index:0}]}};
+ const timers=new Map(),signals=[];let cleanup;
+ const flush=async()=>{await vue.nextTick();await Promise.resolve();await Promise.resolve();};
+ const scope=vue.effectScope();scope.run(()=>new Function('watch','machine','state','settings','LAB_MODE','onBeforeUnmount','refreshTemperatureStates','recordDiagnostic','setTimeout','clearTimeout',js)(vue.watch,m,state,settings,false,cb=>cleanup=cb,async(indices,signal)=>{assert.deepEqual(indices,[0]);signals.push(signal);return true;},()=>{},cb=>{const id=timers.size+1;timers.set(id,cb);return id;},id=>timers.delete(id)));
+ await flush();assert.equal(signals.length,1);
+ for(let i=0;i<2;i++){const [id,cb]=timers.entries().next().value;timers.delete(id);cb();await flush();}
+ assert.equal(signals.length,3);assert.equal(timers.size,0);
+ m.isReconnecting=true;await flush();assert(signals[0].aborted);assert.equal(signals.length,3);
+ m.isReconnecting=false;await flush();assert.equal(signals.length,4);
+ cleanup();scope.stop();assert(signals[3].aborted);assert.equal(timers.size,0);
+});
+
+
+test('optional MillDeck startup redirects root only and preserves explicit deep links',async()=>{
+ const {startupDestination}=await load('plugin/composables/useStartupPage.ts');
+ assert.equal(startupDestination(false,'http://example.test/','http://example.test/'),null);
+ assert.equal(startupDestination(true,'http://example.test/?dwccncLab=1','http://example.test/?dwccncLab=1'),'/Plugins/DWCCNC?dwccncLab=1');
+ for(const path of ['/Settings/dwc-cnc','/Console','/Jobs','/Plugins/DWCCNC','/#anchor'])assert.equal(startupDestination(true,'http://example.test'+path,'http://example.test'+path),null);
+ assert.equal(startupDestination(true,'http://example.test/','http://example.test/Console'),null);
+});
+test('MillDeck startup preference defaults off and persists independently of the profile',async()=>{
+ const old=globalThis.localStorage;
+ try{for(const value of [null,'false','true']){
+ const saved=new Map(value===null?[]:[['dwccnc.openOnStartup.v1',value]]);globalThis.localStorage={getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)};
+ const module=await load('plugin/composables/useStartupPage.ts','startup-'+value);assert.equal(module.openOnStartup.value,value==='true');module.setOpenOnStartup(true);assert.equal(saved.get('dwccnc.openOnStartup.v1'),'true');module.setOpenOnStartup(false);assert.equal(saved.get('dwccnc.openOnStartup.v1'),'false');
+ }}finally{globalThis.localStorage=old;}
 });

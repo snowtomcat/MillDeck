@@ -1,3 +1,4 @@
+import { openStartupPage } from './composables/useStartupPage';
 import {
   registerEmbeddableComponent,
   registerLayout,
@@ -75,3 +76,5 @@ registerLayout(CNCLayout, {
   caption: "CNC Console",
   takeoverOnFirstLoad: false,
 });
+
+openStartupPage();

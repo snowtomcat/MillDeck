@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { manualRecoveryPermitted } from '../domain/driverEmergency';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useCncSettings } from '../composables/useCncSettings';
 import { useCncMachineState } from '../composables/useCncMachineState';
 import { freshResetModel, requestDriverReset, resetInProgress } from '../infrastructure/dwc/driverResetAdapter';
 import { discoverAxisDrivers, driverId, nativeDriverStatus } from '../domain/driverDiscovery';
 import { assertResetAdmission, resetFeedbackMapping } from '../domain/driverReset';
+import { useDriverEmergency } from '../composables/useDriverEmergency';
 import { globalValue } from '../domain/modelFeedback';
 import { activeSharedDriverEvents } from '../composables/useSharedDriverEvents';
+const emergency = useDriverEmergency();
 const emit = defineEmits<{ close: [] }>();
 const { profile } = useCncSettings(), state = useCncMachineState();
 const dialog = ref<HTMLDialogElement | null>(null), closeButton = ref<HTMLButtonElement | null>(null);
@@ -25,16 +28,18 @@ function invalidatePhysicalSnapshot() {
 const rows = computed(() => ['X', 'Y', 'Z', 'A'].map(axis => {
   const binding = profile.value.driverReset.axes.find(item => item.axis === axis);
   const mapping = binding && resetFeedbackMapping(binding, profile.value.driverEvents, Boolean(activeSharedDriverEvents()));
-  const configured = profile.value.driverReset.enabled && binding?.enabled && mapping;
+  const configured = manualRecoveryPermitted(emergency.model.value) && profile.value.experimentalDriverRecovery && profile.value.driverReset.enabled && binding?.enabled && mapping;
   let denial = 'Read fresh controller feedback before resetting.';
-  if (configured && snapshot.value) {
-    try { assertResetAdmission(snapshot.value, binding, mapping); denial = ''; }
+  if (configured && physicalSnapshotFresh.value && snapshot.value) {
+    // Preview configuration eligibility; the adapter separately requires this attempt's confirmation.
+    try { assertResetAdmission(snapshot.value, binding, mapping, profile.value.driverReset.spindleVerification, true); denial = ''; }
     catch (error) { denial = error instanceof Error ? error.message : String(error); }
   }
 
   const reported = (state.driverEvents.value.find(item => item.axis === axis)
     ?? state.advisoryDriverEvents.value.find(item => item.axis === axis))?.state;
-  const reportedLabel = reported === 'FAULT' ? 'FAULT REPORTED'
+  const historicalFault = emergency.history.value.some(item=>item.axis===axis);
+  const reportedLabel = historicalFault ? 'FAULT REPORTED (HISTORY)' : reported === 'FAULT' ? 'FAULT REPORTED'
     : reported === 'REHOME' ? 'REHOME REQUIRED (REPORTED)'
     : reported === 'REPORTED_OK' ? 'OK REPORTED' : '';
   const model = physicalSnapshotFresh.value ? snapshot.value : null;
@@ -53,6 +58,8 @@ const rows = computed(() => ['X', 'Y', 'Z', 'A'].map(axis => {
   return { axis, name: paired ? 'Y1 + Y2' : axis, resetLabel, configured, denial, reported, reportedLabel,
     physical, physicalUnknown, mapped: Boolean(detected), rehome: model && mapping && globalValue(model, mapping.rehomeGlobal) === true };
 }));
+const operatorSpindleVerification = computed(() => profile.value.driverReset.spindleVerification === 'operator');
+const spindleStoppedConfirmed = ref(false);
 const configuredRows = computed(() => rows.value.filter(row => row.configured));
 const sharedDenial = computed(() => {
   const [first, ...others] = configuredRows.value;
@@ -60,10 +67,10 @@ const sharedDenial = computed(() => {
   return first.denial;
 });
 const selectedRow = computed(() => rows.value.find(row => row.axis === selected.value));
-const canConfirm = computed(() => !!selected.value && verified.value && state.connected.value && state.machineStatus.value === 'IDLE' && rows.value.some(row => row.axis === selected.value && row.configured && !row.denial) && !resetInProgress.value);
-watch(() => JSON.stringify([state.connected.value, state.machineStatus.value, profile.value.driverReset, profile.value.driverEvents, !profile.value.driverEvents.enabled && Boolean(activeSharedDriverEvents())]), () => { selected.value = ''; verified.value = false; snapshot.value = null; invalidatePhysicalSnapshot(); });
+const canConfirm = computed(() => !!selected.value && physicalSnapshotFresh.value && verified.value && (!operatorSpindleVerification.value || spindleStoppedConfirmed.value) && state.connected.value && state.machineStatus.value === 'IDLE' && rows.value.some(row => row.axis === selected.value && row.configured && !row.denial) && !resetInProgress.value);
+watch(() => JSON.stringify([state.connected.value, state.machineStatus.value, profile.value.driverReset, profile.value.driverEvents, !profile.value.driverEvents.enabled && Boolean(activeSharedDriverEvents())]), () => { selected.value = ''; verified.value = false; spindleStoppedConfirmed.value = false; snapshot.value = null; invalidatePhysicalSnapshot(); });
 async function refresh() {
-  loading.value = true; selected.value = ''; verified.value = false;
+  loading.value = true; selected.value = ''; verified.value = false; spindleStoppedConfirmed.value = false;
   invalidatePhysicalSnapshot();
   const generation = snapshotGeneration;
   try {
@@ -71,20 +78,25 @@ async function refresh() {
     if (generation !== snapshotGeneration) return;
     snapshot.value = model;
     physicalSnapshotFresh.value = true;
-    physicalSnapshotTimer = setTimeout(() => { physicalSnapshotFresh.value = false; }, physicalSnapshotMaxAgeMs);
+    physicalSnapshotTimer = setTimeout(() => {
+      invalidatePhysicalSnapshot(); snapshot.value = null;
+      selected.value = ''; verified.value = false; spindleStoppedConfirmed.value = false;
+      message.value = 'Snapshot expired. Refresh status before selecting reset.';
+    }, physicalSnapshotMaxAgeMs);
     message.value = 'Snapshot read. Reset checks a new snapshot again before execution.';
   }
   catch (error) { snapshot.value = null; message.value = String(error); }
   finally { loading.value = false; }
 }
-function choose(axis: string) { selected.value = axis; verified.value = false; expires = performance.now() + 30000; message.value = ''; }
+function choose(axis: string) { selected.value = axis; verified.value = false; spindleStoppedConfirmed.value = false; expires = performance.now() + 30000; message.value = ''; }
 async function confirm() {
   if (!canConfirm.value) return;
   if (performance.now() > expires) { selected.value = ''; message.value = 'Confirmation expired. Select the axis again.'; return; }
-  const axis = selected.value; selected.value = ''; verified.value = false;
-  try { message.value = await requestDriverReset(axis); }
+  const axis = selected.value, operatorConfirmed = spindleStoppedConfirmed.value;
+  selected.value = ''; verified.value = false; spindleStoppedConfirmed.value = false;
+  try { message.value = await requestDriverReset(axis, operatorConfirmed); }
   catch (error) { message.value = error instanceof Error ? error.message : String(error); }
-  snapshot.value = null;
+  snapshot.value = null; invalidatePhysicalSnapshot();
 }
 onMounted(() => { dialog.value?.showModal(); closeButton.value?.focus(); void refresh(); });
 onBeforeUnmount(() => { invalidatePhysicalSnapshot(); dialog.value?.close(); });
@@ -124,11 +136,13 @@ onBeforeUnmount(() => { invalidatePhysicalSnapshot(); dialog.value?.close(); });
           <p v-if="row.configured && row.denial && !sharedDenial" :id="`driver-recovery-denial-${row.axis}`" class="reset-denial axis-denial">{{ row.denial }}</p>
         </div>
 
-        <p v-if="!configuredRows.length">Manual reset unavailable. Enable an axis with a reviewed reset binding and feedback mapping in CNC Settings.</p>
+        <p v-if="!configuredRows.length">Manual reset requires Experimental response, profile opt-in and a reviewed reset binding with feedback. Legacy custom configurations retain their existing checks.</p>
 
         <section v-if="selected" class="reset-confirm">
           <h3>RESET {{ selectedRow?.resetLabel }}?</h3>
           <label><input v-model="verified" type="checkbox">I inspected the fault and supported the axis.</label>
+          <label v-if="operatorSpindleVerification"><input v-model="spindleStoppedConfirmed" type="checkbox">I verified the spindle is stopped and it is safe to release this axis.</label>
+          <p v-if="operatorSpindleVerification">Spindle stop is operator-confirmed, not verified by telemetry.</p>
           <button type="button" :disabled="!canConfirm" @click="confirm">CONFIRM RESET</button>
         </section>
         <p role="status" class="reset-result">{{ resetInProgress ? 'Reset pending — do not issue other commands.' : message }}</p>

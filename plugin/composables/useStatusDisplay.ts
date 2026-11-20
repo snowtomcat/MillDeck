@@ -1,7 +1,7 @@
 import { ref } from "vue";
 const driverMonitoringKey = "dwccnc.builtInDriverMonitoring.v1";
-export const builtInDriverMonitoring = ref(false);
-try { builtInDriverMonitoring.value = localStorage.getItem(driverMonitoringKey) === "true"; } catch { /* Browser storage unavailable. */ }
+export const builtInDriverMonitoring = ref(true);
+try { const saved = localStorage.getItem(driverMonitoringKey); if (saved !== null) builtInDriverMonitoring.value = saved === "true"; } catch { /* Browser storage unavailable. */ }
 
 export function setBuiltInDriverMonitoring(enabled: boolean) {
   builtInDriverMonitoring.value = enabled;

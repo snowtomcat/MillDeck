@@ -39,6 +39,17 @@ function scenario(overrides: Partial<CncLabScenario> & Pick<CncLabScenario, "id"
 
 export const LAB_SCENARIOS: CncLabScenario[] = [
   base,
+  ...['X','Y1','Y2','Z','A'].map((label, slot) => scenario({
+    id: 'emergency-' + label.toLowerCase(), label: 'Emergency stop / ' + label, description: 'Synthetic controller HALTED after driver fault. No controller connection or physical commands.',
+    machineStatus:'HALTED', axes:baseAxes(false),
+    driverFaultFixture: { settings:{...faultSettings,enabled:false}, model:{
+      state:{status:'halted',upTime:100},
+      move:{axes:[{letter:'X',drivers:['0.0']},{letter:'Y',drivers:['0.1','0.2']},{letter:'Z',drivers:['0.3']},{letter:'A',drivers:['0.4']}]},
+      boards:[{canAddress:null,drivers:[0,1,2,3,4].map(i=>({status:i===slot?512:0}))}],
+      global:new Map<string,unknown>([['mdFaultValid',true],['mdFaultBoard',0],['mdFaultDriver',slot],['mdFaultCount',slot+1]])
+    }}
+  })),
+
   scenario({ id: "status-layout-short", label: "Status layout / short values", description: "Synthetic layout audit: compare cell boundaries with running/fault fixtures; no controller.", feed: {programMmMin:0,overridePercent:0}, spindle:{state:'STOPPED',rpm:0}, vfd:{enabled:true,connected:true,running:false,actualRpm:0,targetRpm:0,fault:0} }),
   scenario({ id: "status-layout-running", label: "Status layout / running values", description: "Synthetic long readings and danger border must not move cell boundaries.", machineStatus:'CHANGINGTOOL', workplaceNumber:8, feed:{programMmMin:9999,overridePercent:200}, spindle:{state:'FORWARD',rpm:24000}, probe:{state:'RAW 4095',raw:4095}, coolant:'UNKNOWN', vfd:{enabled:true,connected:true,running:true,actualRpm:24000,targetRpm:24000,fault:0} }),
   scenario({ id: "status-layout-fault", label: "Status layout / communication fault", description: "Synthetic COMM FAULT, disconnected state and unavailable readings; no controller.", connected:false, machineStatus:'DISCONNECTED', feed:{programMmMin:null,overridePercent:null}, spindle:{state:'UNKNOWN',rpm:null}, probe:{state:'UNKNOWN',raw:null}, coolant:'UNKNOWN', vfd:{enabled:true,connected:false,running:null,actualRpm:null,targetRpm:null,fault:null} }),

@@ -3,7 +3,7 @@ import { useCacheStore } from "@/stores/cache";
 import { ref } from "vue";
 import { readDriverFaults } from "../../domain/driverFault";
 import { readDriverEvents } from '../../domain/driverEvents';
-import { resetInProgress } from '../../composables/recoveryActivity';
+import { resetInProgress, controllerRecoveryInProgress } from '../../composables/recoveryActivity';
 import { effectiveDriverEvents } from '../../composables/useSharedDriverEvents';
 
 import type { ConfiguredAction } from "../../domain/machineProfile";
@@ -80,6 +80,7 @@ function audit(code: string, label: string, result: "SIMULATED" | "SUCCEEDED" | 
 export async function sendCncCode(code: string, label = "CNC command", policy?: ActionAvailabilityPolicy): Promise<string> {
   recordDiagnostic("command", `${label}: REQUEST ${code}`);
   try {
+  if (controllerRecoveryInProgress.value && code.trim() !== 'M112') throw new Error('Controller recovery/policy operation pending; normal commands are blocked');
   if (resetInProgress.value && policy?.recoveryMode !== 'stop' && code.trim() !== 'M112') throw new Error('Driver reset pending; normal commands are blocked');
   if (policy) {
     const availability = evaluateActionAvailability(true, policy, runtimeSnapshot());

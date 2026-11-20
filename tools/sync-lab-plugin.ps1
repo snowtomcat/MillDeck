@@ -25,7 +25,7 @@ if (Test-Path -LiteralPath $targetRoot) {
 }
 New-Item -ItemType Directory -Path $targetRoot | Out-Null
 
-$sourceItems = @("dwc", "renderer", "components", "composables", "domain", "infrastructure", "lab", "layouts", "settings", "CNCPage.vue", "index.ts", "plugin.json")
+$sourceItems = @("dwc", "renderer", "components", "composables", "controller", "domain", "infrastructure", "lab", "layouts", "settings", "CNCPage.vue", "index.ts", "plugin.json")
 foreach ($item in $sourceItems) {
     Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $targetRoot -Recurse
 }

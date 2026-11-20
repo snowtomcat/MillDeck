@@ -219,3 +219,38 @@ body.dwccnc-route .route-area { padding: 0 !important; }
 .console-grid.job-layout { grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:minmax(360px,1fr) 170px 150px; min-height:720px; }.job-layout .preview-panel { grid-column:1; grid-row:1 / 3; }.job-layout .command-panel,.job-layout .message-panel { grid-column:1; grid-row:3; }.job-layout .job-monitor { grid-column:2; grid-row:1 / 3; }.job-layout .machine-control-panel { grid-column:2; grid-row:3; }
 @media(max-width:1000px){.console-grid.job-layout{display:flex;flex-direction:column}.job-layout .preview-panel{min-height:420px}.job-layout .job-monitor{height:580px}.job-layout .command-panel{min-height:170px}}
 </style>
+
+<style scoped>
+/* Share the available height between DRO, overrides and jog. */
+@media (min-width:1601px) and (min-height:900px) {
+ .cnc-page .console-grid:not(.job-layout){grid-template-rows:minmax(240px,1fr) 160px 190px 154px;}
+ .cnc-page .console-grid:not(.job-layout) .override-panel{display:grid;grid-template-rows:repeat(3,minmax(0,1fr));gap:12px;}
+ .cnc-page .console-grid:not(.job-layout) .override-panel :deep(.override-row){margin-bottom:0;display:flex;flex-direction:column;justify-content:center;}
+ .cnc-page .console-grid:not(.job-layout) .override-panel :deep(.controls){min-height:64px;}
+}
+/* Keep the viewer alongside DRO and bring jog above the log at laptop widths. */
+@media (min-width: 1000px) and (max-width: 1600px) {
+  .cnc-page .console-grid:not(.job-layout) {
+    grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+    grid-template-rows: 280px 330px auto 180px;
+  }
+  .cnc-page .console-grid:not(.job-layout) > .preview-panel { grid-area: 1 / 1; }
+  .cnc-page .console-grid:not(.job-layout) > .dro-panel { grid-area: 1 / 2; min-width: 0; }
+  .cnc-page .console-grid:not(.job-layout) > .override-panel { grid-area: 2 / 1; min-width: 0; }
+  .cnc-page .console-grid:not(.job-layout) > .motion-column { grid-area: 2 / 2; grid-template-rows: 108px minmax(0, 1fr); }
+  .cnc-page .console-grid:not(.job-layout) > .machine-control-panel { grid-area: 3 / 1 / 4 / 3; }
+  .cnc-page .console-grid:not(.job-layout) > :is(.command-panel, .message-panel) { grid-area: 4 / 1 / 5 / 3; }
+  .cnc-page .dro-panel :deep(:is(.dro-head, .dro-body)) {
+    grid-template-columns: 100px 100px minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .cnc-page .dro-panel :deep(.dro-head) { font-size: .95rem; }
+  .cnc-page .dro-panel :deep(.button-cluster) { grid-template-columns: 42px minmax(0, 1fr); padding-right: 4px; }
+  .cnc-page .dro-panel :deep(.position-column) { font-size: clamp(1.1rem, 1.8vw, 1.65rem); }
+  .cnc-page .dro-panel :deep(.position-column .position-cell) { padding-right: 6px; }
+  .cnc-page .dro-panel :deep(.machine-column b small) { min-width: 0; font-size: .75rem; }
+  .cnc-page .preview-panel:not(.expanded) :deep(.viewer-viewport) { bottom: 145px; }
+  .cnc-page .preview-panel:not(.expanded) :deep(.viewer-overlay) { padding: 4px 14px; gap: 6px; }
+  .cnc-page .motion-column :deep(.utility-grid button) { min-height: 72px; }
+  .cnc-page .motion-column :deep(.jog-panel) { grid-template-rows: minmax(0, 1fr) 46px 46px; }
+}
+</style>

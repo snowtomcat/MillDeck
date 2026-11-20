@@ -13,5 +13,5 @@ const states = computed(() => [...new Set(['idle','processing','paused','pausing
  </div>
 </template>
 <style scoped>
-.policy-editor { padding:18px; background:#1b2022; border-radius:4px; display:grid; gap:16px; font-size:16px; }fieldset {border:0;padding:0;}legend {color:#c7cbcd; font-weight:600; margin-bottom:6px;}.checks {display:flex;flex-wrap:wrap;gap:6px 22px;}.checks label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;}input{accent-color:#00b8bd;width:19px;height:19px;}label:has(input:disabled){cursor:default;}
+.policy-editor { padding:18px; background:#1b2022; border-radius:4px; display:grid; gap:16px;  }fieldset {border:0;padding:0;}legend {color:#c7cbcd; font-weight:600; margin-bottom:6px;}.checks {display:flex;flex-wrap:wrap;gap:6px 22px;}.checks label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;}input{accent-color:#00b8bd;width:19px;height:19px;}label:has(input:disabled){cursor:default;}
 </style>

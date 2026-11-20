@@ -98,8 +98,10 @@ function range(value: Record<string, unknown>, current: string | null, min: stri
   if (current && typeof value[current] === "number" && ((typeof value[min] === "number" && value[current] < value[min]) || (typeof value[max] === "number" && value[current] > value[max]))) fail(`${path}.${current}`, "must be within configured limits");
 }
 function validateProfileFields(value: Record<string, unknown>) {
+  bools(value, ["experimentalDriverRecovery"], "profile");
   if (value.driverReset !== undefined) {
     const item = object(value.driverReset, 'driverReset'); bools(item, ['enabled'], 'driverReset');
+    if (item.spindleVerification !== undefined && item.spindleVerification !== 'automatic' && item.spindleVerification !== 'operator') fail('driverReset.spindleVerification', 'must be automatic or operator');
     if (!Array.isArray(item.axes) || (item.enabled && item.axes.length === 0)) fail('driverReset.axes', 'requires reviewed axis bindings');
     const axes = new Set(), drivers = new Set();
     for (const source of item.axes as unknown[]) {

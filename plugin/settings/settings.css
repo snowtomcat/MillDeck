@@ -1,0 +1,23 @@
+.cnc-settings{--settings-body:17px;--settings-note:16px;--settings-heading:21px;font-size:var(--settings-body);line-height:1.45}
+.cnc-settings .settings-title h1{font-size:28px}
+.cnc-settings .section-title h2{font-size:26px}
+.cnc-settings h3,.cnc-settings h4,.cnc-settings legend,.cnc-settings .advanced-driver-settings>summary{font-size:var(--settings-heading)}
+.cnc-settings p,.cnc-settings label,.cnc-settings button,.cnc-settings input,.cnc-settings select,.cnc-settings summary,.cnc-settings .mode-row label{font-size:var(--settings-body)}
+.cnc-settings small,.cnc-settings .tag,.cnc-settings .badge,.cnc-settings .lab-badge,.cnc-settings .scope,.cnc-settings .action-table-heading,.cnc-settings .table-heading,.cnc-settings .preset-heading,.cnc-settings .mobile-label{font-size:var(--settings-note)}
+.cnc-settings :is(button,.file-button,select,input[type=text],input[type=number],input[type=url],input[type=password]){min-height:48px;box-sizing:border-box}
+.cnc-settings :is(input[type=text],input[type=number],input[type=url],input[type=password],select){height:48px;border-color:#596166;background:#252a2e;color:#edf0f1;border-radius:5px}
+.cnc-settings input:is([type=checkbox],[type=radio]):not([role=switch]){appearance:auto;box-sizing:border-box;flex:0 0 24px;width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;padding:0;margin:0;accent-color:#00b8bd}
+.cnc-settings :is(.checks label,.inline-checks label,.switch-label,.enable,.mode-row label){min-height:48px;display:flex;align-items:center;gap:12px}
+.cnc-settings input[type=checkbox][role=switch]{appearance:none;display:inline-block;box-sizing:border-box;position:relative;flex:0 0 48px;width:48px;min-width:48px;max-width:48px;height:28px;min-height:28px;padding:0;margin:0;border:0;border-radius:20px;background:#626c72;cursor:pointer}
+.cnc-settings .settings-content input[role=switch]::before{content:none}
+.cnc-settings input[role=switch]::after{content:'';position:absolute;width:22px;height:22px;border-radius:50%;background:#eee;top:3px;left:3px}
+.cnc-settings input[role=switch]:checked{background:#009fa6}.cnc-settings input[role=switch]:checked::after{left:23px}
+.cnc-settings input:disabled{cursor:default}
+.cnc-settings :is(button,input,select,summary):focus-visible{outline:2px solid #00d3da;outline-offset:3px}
+.cnc-settings .settings-help{display:inline;white-space:normal}
+.cnc-settings :is(.settings-help-button,button.help){display:inline-flex;align-items:center;justify-content:center;width:48px;min-width:48px;height:48px;min-height:48px;padding:0;margin:0 4px;border:1px solid #61696d;border-radius:50%;background:#292e32;color:#edf0f1;font-size:21px;vertical-align:middle;font-weight:600;cursor:pointer}
+.cnc-settings .settings-help-content{display:block;margin:12px 0;padding:12px 16px;border-left:3px solid #00b8bd;background:#1b2022;color:#bbc6cb;font-size:17px;font-weight:400;line-height:1.5;overflow-wrap:anywhere}
+.cnc-settings .mode-row{min-height:56px}.cnc-settings .emergency-settings{font-size:17px}.cnc-settings .reset-target{font-size:16px}
+@media(max-width:950px){.cnc-settings .settings-footer,.cnc-settings .settings-footer button,.cnc-settings .settings-nav button{font-size:17px}}
+
+.cnc-settings input:not([type=checkbox]):not([type=radio]):not([type=file]){height:48px;min-height:48px;box-sizing:border-box}

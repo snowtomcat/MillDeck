@@ -89,6 +89,7 @@ export interface CncMachineProfile {
   driverFaults: DriverFaultSettings;
   driverEvents: DriverEventSettings;
   driverReset: DriverResetSettings;
+  experimentalDriverRecovery: boolean;
   lighting: { enabled: boolean; feedbackPort: number | null; on: ConfiguredAction; off: ConfiguredAction };
   profileName: string;
   axes: Record<"X" | "Y" | "Z" | "A", boolean>;
@@ -134,7 +135,8 @@ export const DEFAULT_CNC_PROFILE: CncMachineProfile = {
   schemaVersion: 5,
   driverFaults: { enabled: false, freshGlobal: "", heartbeatGlobal: "", maxAgeMs: 3000, axes: [] },
   driverEvents: { enabled: false, axes: [] },
-  driverReset: { enabled: false, axes: [] },
+  driverReset: { enabled: false, axes: [], spindleVerification: 'automatic' },
+  experimentalDriverRecovery: false,
   machineUtilities: structuredClone(DEFAULT_MACHINE_UTILITIES),
   lighting: { enabled: false, feedbackPort: null, on: disabledMacro(policy(["idle", ...ACTIVE_JOB_STATUSES, "busy", "cancelling"])), off: disabledMacro(policy(["idle", ...ACTIVE_JOB_STATUSES, "busy", "cancelling"])) },
   profileName: "Default CNC",
@@ -224,7 +226,7 @@ export function cloneProfile(profile: CncMachineProfile): CncMachineProfile {
 
 export function blockedProfile(): CncMachineProfile {
   const profile = cloneProfile(DEFAULT_CNC_PROFILE);
-  profile.profileName = "INVALID PROFILE — commands blocked";
+  profile.profileName = "INVALID PROFILE â€” commands blocked";
   for (const action of Object.values(profile.actions)) action.enabled = false;
   for (const preset of profile.spindlePresets) preset.enabled = false;
   profile.jog.enabled = false;

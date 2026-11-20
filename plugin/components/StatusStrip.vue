@@ -1,19 +1,25 @@
 <script setup lang="ts">
+import { manualRecoveryPermitted } from '../domain/driverEmergency';
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { resetFeedbackMapping } from '../domain/driverReset';
 import { activeSharedDriverEvents } from '../composables/useSharedDriverEvents';
+import ControllerRecovery from './ControllerRecovery.vue';
+import { useDriverEmergency } from '../composables/useDriverEmergency';
 import DriverRecovery from './DriverRecovery.vue';
 import { formatNumeric } from '../domain/numericDisplay';
 import { positionSummary } from "../domain/positionTrust";
 import { useCncMachineState } from "../composables/useCncMachineState";
 import { useCncSettings } from "../composables/useCncSettings";
-import { statusDisplayUnits } from "../composables/useStatusDisplay";
+import { builtInDriverMonitoring, statusDisplayUnits } from "../composables/useStatusDisplay";
+const emergency = useDriverEmergency();
 const { profile, profileError } = useCncSettings();
 const state = useCncMachineState();
-const hasManualReset = computed(() => !profileError.value && profile.value.driverReset.enabled &&
+const hasManualReset = computed(() => !profileError.value && manualRecoveryPermitted(emergency.model.value) && profile.value.experimentalDriverRecovery && profile.value.driverReset.enabled &&
   profile.value.driverReset.axes.some(binding => binding.enabled && resetFeedbackMapping(binding, profile.value.driverEvents, Boolean(activeSharedDriverEvents()))));
 const displayedDriverEvents = computed(() => state.advisoryDriverEvents.value.length ? state.advisoryDriverEvents.value : state.driverEvents.value);
 const driverIndicators = computed(() => ["X", "Y", "Z", "A"].map(axis => {
+  const retained = emergency.history.value.filter(item => item.axis === axis);
+  if (retained.length) return { axis, status:'REPORTED_FAULT', symbol:'!', detail:`${retained.map(item=>item.label).join(', ')}: FAULT REPORTED (history). See recovery for current physical status.` };
   const feedback = state.driverFaults.value;
   const item = feedback.axes.find(value => value.axis === axis);
   if (!feedback.enabled && displayedDriverEvents.value.length) {
@@ -118,6 +124,7 @@ const toolLabel = computed(() => state.statusContext.value.tool === null ? "UNKN
 
 <template>
   <div class="status-area">
+    <ControllerRecovery />
     <DriverRecovery v-if="recoveryOpen" @close="recoveryOpen = false" />
     <div class="status-strip" :class="{ 'has-danger': machineDanger || alarmReasons.length > 0 }" role="status" aria-label="CNC machine status">
       <button type="button" class="machine-state cell-state" :class="{ danger: machineDanger }" @click="showHelp('state', $event)">{{ state.machineStatus.value }}</button>
@@ -134,7 +141,7 @@ const toolLabel = computed(() => state.statusContext.value.tool === null ? "UNKN
       <button type="button" class="cell-rpm" @click="showHelp('actual', $event)">S ACT <b>{{ state.statusContext.value.spindleActual === null ? '—' : formatNumeric(state.statusContext.value.spindleActual) }}</b></button>
       <button type="button" class="cell-probe" @click="showHelp('probe', $event)">PROBE <b>{{ state.probe.value }}</b></button>
       <button type="button" class="cell-coolant" @click="showHelp('coolant', $event)">COOLANT <b>{{ state.coolant.value }}</b></button>
-      <button type="button" class="driver-status" aria-label="Driver feedback details" @click="state.advisoryDriverEvents.value.length && !state.driverFaults.value.enabled && !hasManualReset ? showHelp('drivers', $event) : openRecovery()"><small>{{ state.driverFaults.value.enabled ? 'DRIVERS' : state.advisoryDriverEvents.value.length ? 'DRIVER MONITOR' : state.driverEvents.value.length ? 'DRIVER EVENTS' : 'DRIVERS OFF' }}</small><div class="driver-axes"><span v-for="item in driverIndicators" :key="item.axis" :class="item.status.toLowerCase()" :title="item.detail" :aria-label="item.detail">{{ item.axis }}{{ item.symbol }}</span></div></button>
+      <button v-if="builtInDriverMonitoring || state.driverFaults.value.enabled || driverIndicators.some(item=>item.status==='ALARM'||item.status==='REPORTED_FAULT') || state.driverEvents.value.some(item=>item.state==='FAULT'||item.state==='REHOME')" type="button" class="driver-status" aria-label="Driver feedback details" @click="state.advisoryDriverEvents.value.length && !state.driverFaults.value.enabled && !hasManualReset ? showHelp('drivers', $event) : openRecovery()"><small>{{ state.driverFaults.value.enabled ? 'DRIVERS' : state.advisoryDriverEvents.value.length ? 'DRIVER MONITOR' : state.driverEvents.value.length ? 'DRIVER EVENTS' : 'DRIVERS OFF' }}</small><div class="driver-axes"><span v-for="item in driverIndicators" :key="item.axis" :class="item.status.toLowerCase()" :title="item.detail" :aria-label="item.detail">{{ item.axis }}{{ item.symbol }}</span></div></button>
     </div>
     <div v-if="details" ref="helpPanel" class="touch-help" role="dialog" tabindex="-1" aria-labelledby="status-help-title" :style="{ top: `${helpPosition.top}px`, left: `${helpPosition.left}px` }">
       <span class="help-arrow" aria-hidden="true" :style="{ left: `${helpPosition.arrow}px` }" />
@@ -192,4 +199,8 @@ const toolLabel = computed(() => state.statusContext.value.tool === null ? "UNKN
 .status-strip > .driver-status{--status-ch:18;flex:1 0 calc(18ch + 24px);padding:4px 6px;}
 .driver-axes{gap:4px;}.driver-axes span{display:inline-block;width:4ch;text-align:center;}
 .status-strip > button.danger{border:0;border-right:3px solid #383838;box-shadow:inset 0 0 0 2px #ff3547;}
+</style>
+
+<style scoped>
+.reported_fault { color: #ffbf69; }
 </style>

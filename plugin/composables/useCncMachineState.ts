@@ -105,7 +105,9 @@ export function useCncMachineState() {
   const driverEventModel = computed(() => LAB_MODE ? selectedScenario.value.driverFaultFixture?.model ?? {} : machine.model);
   const driverEvents = computed(() => readDriverEvents(profile.value.driverEvents, driverEventModel.value, connected.value));
   const advisoryDriverEvents = computed(() => {
-    if (!builtInDriverMonitoring.value || profileError.value || activeSharedDriverEvents() || profile.value.driverEvents.axes.length) return [];
+    if (!builtInDriverMonitoring.value || profileError.value) return [];
+    // Reuse effective mappings for presentation; admission still reads driverEvents independently.
+    if (activeSharedDriverEvents() || profile.value.driverEvents.axes.length) return driverEvents.value;
     return readBuiltInDriverEvents(driverEventModel.value, connected.value);
   });
   const feed = computed(() => {
