@@ -62,7 +62,7 @@ The preview shows the programmed path. Check actual motion and clearance at the 
 
 MillDeck targets **RepRapFirmware 3.7**. The plugin ID is `DWCCNC`.
 
-For MillDeck, I strongly recommend running DWC in **SBC mode** on a Duet 3 board paired with a Raspberry Pi. If you’re putting together a new setup, I’d go with a **Raspberry Pi 5 and an NVMe SSD** to speed up reads and writes for job files and logs. MillDeck’s Manual Driver Reset requires an SBC connection.
+While MillDeck supports Duet Web Control 3.7 in both SBC and standalone modes, Manual Driver Reset feature requires an SBC running Duet Software Framework and is unavailable in standalone mode, so I strongly recommend running DWC in **SBC mode** on a Duet 3 board paired with a Raspberry Pi, unless you need this to work. If you’re putting together a new setup, I’d go with a **Raspberry Pi 5 and an NVMe SSD** to speed up reads and writes for job files and logs. MillDeck’s Manual Driver Reset requires an SBC connection.
 
 When you’re ready to install it, start with the [installation and rollback guide](docs/INSTALLATION.md). If you’re upgrading an existing `DWCCNC` installation, export your profile and keep a verified copy of the previous installer.
 
