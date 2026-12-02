@@ -5,8 +5,11 @@ Object Model 3.7.1.
 
 ## Fresh installation
 
-1. In SBC mode, use the DWC plugin installer on the DSF host to select the
-   verified DWCCNC ZIP. The host handles plugin storage.
+1. In DWC, go to **Settings > Plugins > External Plugins** and select the
+   verified DWCCNC ZIP. SBC mode is recommended. On a compatible standalone
+   board, DWC serves from the board and uses the same plugin installer.
+   MillDeck standalone operation still needs a hands-on check. Manual Driver
+   Reset requires an SBC running Duet Software Framework.
 2. Verify the version and open CNC Control. Check the profile before enabling
    any controls. Keep hardware-specific features disabled until validated.
 3. On failure, record the installer error and check the ZIP CRC, version and

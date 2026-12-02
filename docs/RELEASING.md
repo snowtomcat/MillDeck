@@ -35,6 +35,11 @@ For WASM include the parser, exact dependency resolution, toolchain and
 binding/optimization inputs. Verify retrieval and a clean build from the
 delivered inputs. A repository archive alone does not establish completeness.
 
+For the Duet3D Plugin Repository, attach Corresponding Source as a
+tar.gz file. The catalog treats attached ZIPs as installers except for
+archives whose name ends in -srcmap.zip. Keep the verified plugin ZIP and
+SHA256SUMS.txt alongside the source.
+
 ## MillDeck 1.0.0
 
 The release installer is DWCCNC-1.0.0.zip. Its SHA-256 is
