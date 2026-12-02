@@ -4,7 +4,7 @@
 
 MillDeck is a CNC plugin for Duet Web Control 3.7. I built it to check my coordinates, jog into position and preview a toolpath without jumping between screens.
 
-Snowtomcat (a.k.a. Kosmich on the Duet 3D forum)
+Created by Snowtomcat (a.k.a. Kosmich on the Duet 3D forum)
 
 - **CNC Control** puts work and machine coordinates, jog controls and the toolpath on one screen.
 - **Job Control** shows the toolpath alongside the G-code monitor, which can follow the line reported by the controller.
