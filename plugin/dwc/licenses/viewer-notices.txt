@@ -1,4 +1,4 @@
-Beta58 local candidate. See docs/RELEASING.md for open attribution and source questions.
+See docs/RELEASING.md for source delivery and third-party attribution.
 
 MillDeck (DWC plugin ID DWCCNC) incorporates a modified renderer derived from
 @duet3d/gcodeviewer 3.7.0, ISC as declared by the upstream package.

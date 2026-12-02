@@ -4,4 +4,4 @@ Preview is not a physical position or clearance check. Live source position is l
 
 Intermittent reconnect and VFD communication failures require independent diagnosis. A successful reply can be empty and does not establish physical completion. Browser diagnostics and the optional command log have different scope.
 
-The beta57 source baseline was tested and accepted by the operator for migration. Full CNC safety acceptance, comprehensive probing and recovery checks, and complete live job validation are separate tasks.
+Verify probing, driver recovery and live job tracking on your own machine. Their behavior depends on your firmware, installed macros and hardware configuration.

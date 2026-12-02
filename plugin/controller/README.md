@@ -1,4 +1,4 @@
-# MillDeck controller companion — beta.6 test candidate
+# MillDeck controller companion
 
 The companion is G-code, not a firmware change or background browser service.
 It handles RRF driver-error events and requests M112 when the shared policy is
@@ -35,7 +35,7 @@ future fault events; it sends no G-code command. Never test faults during setup.
 
 Loading the policy is a separate confirmation and M98 request. The wizard checks
 installed contents, startup linkage and runtime globals. This is configuration
-verification, not measured protective behavior or hardware safety acceptance.
+verification. Measure protective behavior separately on the machine.
 M957 invokes the real handler and can halt a machine; it is not a harmless probe.
 
 On a partial write, stop: do not reboot or activate. Inspect and restore the
@@ -59,7 +59,7 @@ Replace the placeholder; do not copy it as a command. Do not run it from the
 fault handler. To retain setup after restart, review its startup placement after
 the original lamp M950 assignment. The fault handler only writes duty 0.5 after
 checking the reviewed output exists and its frequency matches. A 24V MOSFET can
-switch the light without a G4 loop; physical post-HALT behavior remains untested.
+switch the light without a G4 loop. Check actual light behavior after HALT.
 Reset the reviewed flag (`mdFaultLightReviewed`) before changing the GPIO mapping.
 
 ## Custom setup
@@ -72,22 +72,22 @@ review. The policy is shown as managed externally; no managed on/off checkbox
 is offered. Driver diagnostics and confirmed controller recovery remain available.
 The path and setup choice are browser preferences, not controller safety policy.
 
-## Fault light and external spindle — acceptance required
+## Check the fault light and external spindle
 
 Optional globals `mdFaultLightPort` and `mdFaultLightHz` declare a reviewed light
 GP output and autonomous PWM frequency. Configure and check that output separately
 before enabling this option. Leave both unset when not reviewed. Never use a
 remote CAN, motor, spindle or safety output for this cosmetic operation: a CAN
 write may wait for a response. No delayed G4 blink or M950 configuration belongs
-in the fault path. Continued light output after HALT requires supervised acceptance.
+in the fault path. Check whether the light keeps running after HALT under supervision.
 The previous timed light pattern is not automatically copied into this handler.
 
 M112 stops RRF motion but does not run arbitrary external Modbus stop/cooling
 scripts. The existing delayed spindle/light scripts must not be inserted ahead
 of M112. External spindle stopping, light behavior, Z holding-torque loss and
-startup output actions remain machine-specific acceptance gates. Initial tests
+startup output actions must be verified on each installation. Initial tests
 must be stationary with the spindle independently stopped. Do not repeat a moving
-gantry obstruction test. This candidate has synthetic, not new hardware acceptance.
+gantry obstruction test.
 
 Only Experimental mode retains the legacy fault/rehome globals and native file
 pause/cancel. Monitor only adds no such actions. Experimental jog stop is not guaranteed. Existing macros that
@@ -96,13 +96,16 @@ recovery. Browser history remains separate from current hardware evidence.
 
 ## Explicit response modes (policy protocol v2)
 
-- Hide driver status is a browser-only view choice. It does not change the stored
-  controller response. Required safety indicators and retained fault warnings remain.
-- Monitor only records driver-event identity and diagnostics. The handler adds no
+The dashboard display switch affects the current browser. Required safety
+indicators and retained fault warnings remain visible. Selecting Off in Drivers
+& Recovery disables built-in browser monitoring. Restore the reviewed previous
+handler through Controller Setup if the managed handler should stop responding.
+
+- Legacy Monitor only records driver-event identity and diagnostics. The handler adds no
   M112, pause/cancel, reset/rehome latch, M98 or lamp-output command in this branch.
   Existing firmware/profile interlocks, previous faults and paused jobs are not cleared.
 - Emergency stop uses M112 and is the default for a new companion installation.
-- Manual recovery — Experimental uses the previous file pause/cancel and individually
+- Individual recovery (Experimental) uses the previous file pause/cancel and individually
   validated reset workflow, WITHOUT M112. It does not guarantee paired-Y jog stop.
   Reset still needs profile opt-in, valid bindings, fresh feedback, IDLE and confirmation.
 

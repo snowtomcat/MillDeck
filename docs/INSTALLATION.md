@@ -1,13 +1,12 @@
 # Installation
 
-MillDeck uses plugin ID `DWCCNC` and targets Duet Web Control 3.7.0 with
-Object Model 3.7.1. Beta58 keeps the beta57 profile schema.
+MillDeck 1.0.0 uses plugin ID `DWCCNC` and targets Duet Web Control 3.7.0 with
+Object Model 3.7.1.
 
 ## Fresh installation
 
-1. Use the DWC plugin installer to select the verified DWCCNC ZIP. In
-   standalone mode DWC installs the web plugin from the ZIP. In SBC mode use
-   the DWC installer on the DSF host, which handles its plugin storage.
+1. In SBC mode, use the DWC plugin installer on the DSF host to select the
+   verified DWCCNC ZIP. The host handles plugin storage.
 2. Verify the version and open CNC Control. Check the profile before enabling
    any controls. Keep hardware-specific features disabled until validated.
 3. On failure, record the installer error and check the ZIP CRC, version and
@@ -17,10 +16,10 @@ Object Model 3.7.1. Beta58 keeps the beta57 profile schema.
 ## Upgrade and rollback
 
 1. Export the CNC profile privately and record the installed version. Keep a
-   verified copy of the exact accepted beta57 ZIP, with its checksum.
-2. Install beta58 under the same plugin ID. Verify that the saved profile,
+   verified copy of the previous working installer and its checksum.
+2. Install the new version under the same plugin ID. Verify that the saved profile,
    axis bindings and settings are still present before sending commands.
-3. If validation fails, restore the verified beta57 ZIP through DWC and
+3. If validation fails, restore the verified previous installer through DWC and
    compare the loaded profile with the backup. Restore the backup only if
    needed. Do not assume settings survive removal or a change of browser.
    Confirm controller state before any resumption of operation.
@@ -81,14 +80,12 @@ The package builder writes the versioned ZIP under `plugin/`. The
 [optional logger](../raspberry-pi-lab/README.md) is installed separately.
 
 
-## Beta.6 driver modes and companion setup
+## Driver modes and companion setup
 
-The mode selector offers Hide driver status (browser-only; controller response
-unchanged), Monitor only (display/log without new stop/rehome actions), Emergency
-stop — M112 (default), and Manual recovery — Experimental (legacy, no M112).
-Existing interlocks and fault latches are never cleared by changing this choice.
-Display saves immediately; the actual shared controller response changes only
-with explicit Apply and readback. The requested and checked responses are separate.
+Drivers & Recovery offers **Off**, **Emergency stop (M112)** and
+**Individual recovery**. Selecting a mode updates the requested mode. The
+managed controller response requires a separate Apply and readback. Existing
+interlocks and fault latches stay in effect.
 
 Controller setup offers MillDeck managed installation or Custom external integration.
 Review files, backups, startup changes and machine prerequisites before connecting
@@ -103,16 +100,14 @@ validated bindings, IDLE, feedback and confirmation still apply. Legacy/custom
 setups retain their existing independent reset checks.
 
 Experimental cannot guarantee paired-Y jog stop. External VFD stop and PWM light
-behavior after HALT require separate physical acceptance. Initial tests must be
+behavior after HALT must be checked on the machine. Initial tests must be
 stationary with the spindle independently stopped; do not repeat a moving Y
 obstruction test. No hardware actions occur just by installing the plugin ZIP.
 
 
-### Beta7 driver settings candidate
+### Browser display and restoring a handler
 
-The three large radio options are Off, Emergency stop (M112), and Individual
-recovery (Experimental, without M112). Selection is not controller activation.
-The dashboard display switch is browser-local; critical alerts and the Driver
+The dashboard display switch is browser-local. Critical alerts and the Driver
 Recovery button in the Machine tab remain available. Axis configuration is shown
 only for Individual recovery; selecting it never enables reset without the saved
 profile opt-in, valid bindings and existing admission checks.
@@ -123,11 +118,9 @@ previous driver-error.g from an explicit backup path: inspect contents, confirm,
 back up the current handler, write and read back the previous one. No G-code is
 sent. Policy/startup files remain; inspect any custom dependencies separately.
 If no previous handler exists, removal needs a separately reviewed procedure;
-this candidate never deletes a controller file. Native RRF reaction must not be
+the plugin does not delete controller files. Native RRF reaction must not be
 represented as guaranteed immediate paired-axis jog protection.
 
-The companion handler and policy protocol remain v2, unchanged from beta6.
-Existing beta5 installations must use the reviewed migration/setup workflow;
-do not mix files by filename alone. Physical installation, stop, lighting and
-recovery acceptance are outstanding. This is a local test candidate, not public
-release approval.
+The companion handler and policy use protocol v2. Use the reviewed
+migration and setup workflow when upgrading older installations. Check the
+installed file contents and protocol before pairing a handler and policy.

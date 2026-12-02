@@ -1,78 +1,73 @@
 # MillDeck
 
-**CNC Control for Duet Web Control**
+![Animated walkthrough of opening a G-code file, viewing its toolpath and switching between workspace tabs](docs/images/milldeck-02/walkthrough.gif)
 
-MillDeck brings a CNC workspace to Duet Web Control 3.7 and RepRapFirmware. A full DRO sits alongside an integrated toolpath viewer, with a G-code monitor for following job execution.
+MillDeck 1.0.0 is a CNC plugin for **Duet Web Control 3.7**. I built it because I wanted to check my coordinates, jog into position and see the toolpath before a cut without jumping between pages.
 
-![MillDeck CNC workspace running in Mock Lab](docs/images/cnc-workspace.jpg)
+<details>
+<summary>See the CNC Control tab</summary>
 
-*Mock Lab with synthetic machine data.*
+![CNC Control showing the toolpath, work and machine coordinates, and jog controls](docs/images/milldeck-02/cnc-workspace.png)
 
-## At the machine
+</details>
 
-- **DRO and jogging.** Work and machine coordinates, work offsets, configurable jog steps, and rotary-axis readouts.
-- **G-code and toolpaths.** Follow the reported execution position in the G-code monitor and integrated viewer, with job progress and controls close at hand.
-- **Machine controls.** Profile-based spindle, coolant, lighting, probing, and macro bindings.
-- **Diagnostics.** Browser event logs and an optional Raspberry Pi logging companion.
+*Screenshots and walkthrough recorded on a development build.*
 
-Configure the controls for your machine before using them. Profiles can be exported for backup.
+## From setup to cutting
 
-## DRO and job monitoring
+While you’re setting up a job, you can see work and machine coordinates side by side, check which axes are homed and jog with the step size you need. If you have a rotary A axis, it gets its own readout.
 
-Read X/Y/Z/A work and machine coordinates together. The DRO keeps axis references and homing information visible while you set up the workpiece and jog the machine.
+Once the job is running, the G-code monitor can follow the line reported by the controller. You can search the file and jump back to the current line. The viewer gives that line some context by showing the toolpath next to it.
 
-During a job, follow the controller-reported file position in the G-code monitor and toolpath viewer. The source view highlights the current line, supports search, and can follow execution as the file advances. The viewer provides the toolpath context.
+<details>
+<summary>See the Job Control tab</summary>
 
-![MillDeck G-code monitor and integrated viewer in the dark DWC interface](docs/images/job-monitoring.jpg)
+![Job Control showing the G-code monitor beside the toolpath preview](docs/images/milldeck-02/job-control.png)
 
-*Mock Lab with synthetic G-code. Highlighted execution position is simulated.*
+</details>
 
-Execution tracking depends on the file-position data available from the controller. The interface identifies unavailable or last-known positions. See [Known limitations](docs/KNOWN_LIMITATIONS.md).
+The **Machine** tab is where you can see recent events and monitor configured equipment. Spindle, coolant, work light and other controls depend on your machine profile. There’s also an [optional Raspberry Pi logger](raspberry-pi-lab/README.md) if you want to keep a separate command log.
 
-## Compatibility and beta status
+<details>
+<summary>See the Machine tab</summary>
 
-| Item | Current target |
-| --- | --- |
-| Host interface | Duet Web Control 3.7.0 |
-| Firmware | RepRapFirmware 3.7 |
-| DWC plugin ID | `DWCCNC` |
-| Release candidate | `0.1.58-beta.1` · RC2 |
-| Controller connection | Standalone DWC or SBC/DSF |
+![Machine tab showing utilities, temperatures, recent events and system health](docs/images/milldeck-02/machine.png)
 
-Beta58 RC2 is undergoing operator testing on a CNC installation. Hardware acceptance is still in progress. Public release preparation also includes outstanding licensing, source-delivery, and security review work.
+</details>
 
-## Set up MillDeck
+## Set it up for your machine
 
-Start with [Installation](docs/INSTALLATION.md), then review [Configuration](docs/CONFIGURATION.md) and [Safety](docs/SAFETY.md).
+Open **Settings → CNC Control** to set up your machine profile. Each configurable machine action can have its own G-code command or call a macro already on your controller. For example, you can bind Home XY to your homing macro, set up a separate probing routine or use the spindle commands your machine already expects. You can also choose which axes and controls to show.
 
-For an existing `DWCCNC` installation, export your profile and keep a verified rollback package before upgrading. Check the loaded settings and detected driver assignments after installation.
+Review your axis assignments, macro bindings and feedback in [Configuration](docs/CONFIGURATION.md) before using the controls.
 
-[Known limitations](docs/KNOWN_LIMITATIONS.md) describes the current boundaries of preview, feedback, and machine acceptance.
+<details>
+<summary>See the settings screens</summary>
 
-## Try it in Mock Lab
+![General settings for the startup page, visible axes and display units](docs/images/milldeck-02/settings-general.png)
 
-Mock Lab uses synthetic machine state and simulated commands. Use it to explore the interface and check configuration flows before commissioning a machine.
+![Motion and Coordinates settings showing homing and work-zero bindings](docs/images/milldeck-02/settings-motion.png)
 
-See [Development](docs/DEVELOPMENT.md) for the pinned DWC setup and Local/Hosted Mock Lab workflows. [Testing](docs/TESTING.md) covers regression checks and packaging.
+</details>
 
-## Working on the code
+## Safety first
 
-MillDeck uses TypeScript and Vue 3 within DWC. Domain modules hold profile validation and action policies, while DWC adapters handle controller communication.
+Use MillDeck at your own risk. Before running a job, verify that each axis moves in the expected direction, homing works, travel limits are set correctly, and the tool has clearance. Review and test your G-code bindings and macros under supervision. Keep an independent hardware emergency stop within reach.
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Development](docs/DEVELOPMENT.md)
-- [Testing](docs/TESTING.md)
+The preview shows the programmed path. Check actual motion and clearance at the machine. Read [Safety](docs/SAFETY.md) and [Known limitations](docs/KNOWN_LIMITATIONS.md) before using machine controls.
 
-## Safety
+## Try it before connecting a machine
 
-Review macro bindings, axis assignments, and feedback against the actual machine before using its controls. Verify homing and work offsets before starting a job.
+[Mock Lab](docs/DEVELOPMENT.md#development) lets you explore the interface with simulated machine state and commands. It’s a good place to get familiar with the controls.
 
-Keep a hardware emergency stop available. Toolpath preview and a successful command reply do not establish safe clearance or completed physical movement.
+MillDeck targets **RepRapFirmware 3.7**. The plugin ID is `DWCCNC`.
 
-Read [Safety](docs/SAFETY.md) before commissioning.
+For MillDeck, I strongly recommend running DWC in **SBC mode** on a Duet 3 board paired with a Raspberry Pi. If you’re putting together a new setup, I’d go with a **Raspberry Pi 5 and an NVMe SSD** to speed up reads and writes for job files and logs. MillDeck’s Manual Driver Reset requires an SBC connection.
 
-## License and third-party code
+When you’re ready to install it, start with the [installation and rollback guide](docs/INSTALLATION.md). If you’re upgrading an existing `DWCCNC` installation, export your profile and keep a verified copy of the previous installer.
 
-MillDeck source is licensed under [GPL-3.0-or-later](LICENSE). The bundled viewer and other third-party components have their own license terms and notices.
+## Source and licenses
 
-See [third-party notices](plugin/dwc/licenses/viewer-notices.txt) and [release preparation](docs/RELEASING.md) for source-delivery requirements and outstanding publication gates.
+Want to build it locally? Start with [Development](docs/DEVELOPMENT.md) and [Testing](docs/TESTING.md).
+
+MillDeck is licensed under [GPL-3.0-or-later](LICENSE). See the [third-party notices](plugin/dwc/licenses/viewer-notices.txt) for the bundled viewer and [Releasing](docs/RELEASING.md) for how the source package is put together.
